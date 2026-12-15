@@ -239,9 +239,13 @@ version as an `_old` backup under `jlcpcb/schematic-backups`, laid out like the
 project's own folders. Earlier versions kept that backup beside each sheet; the
 plugin no longer updates those `<sheet>.kicad_sch_old` files, so you can delete
 them. Projects without an associated schematic close
-without writing one. If a schematic is locked, the default **Cancel** keeps the
-plugin open so you can close Schematic Editor and retry. **Save Anyway** approves
-only the listed locks; **Close without saving** leaves the schematic unchanged.
+without writing one. When no assignment changed, the plugin leaves every sheet
+as it is, so Schematic Editor can stay open, unless a legacy `part_info` table is
+still waiting to be retired (see below); a read-only sheet stops a save only
+when that sheet would change. Otherwise, if a schematic is locked, the default
+**Cancel** keeps the plugin open so you can close Schematic Editor and retry.
+**Save Anyway** approves only the listed locks; **Close without saving** leaves
+the schematic unchanged.
 Save errors also let you keep the window open or close without saving the
 remaining changes. Earlier sheets may already have been saved if a later write
 fails. A forced application shutdown cannot wait for these prompts: locked or
@@ -298,6 +302,9 @@ Save the PCB to retain recovered assignments.
 Once recovery is durable in the saved schematic or PCB, the active `part_info`
 table is renamed to `part_info_retired`, preserving its rows and schema. Existing
 archives remain intact; later archives use names such as `part_info_retired_2`.
+Because Schematic Editor may hold unsaved edits, closing the plugin while the
+table is still active asks about a locked schematic even when nothing changed;
+**Save Anyway** lets the plugin trust the saved files.
 The plugin rechecks the table's schema and data inside the archive transaction
 so another window's changes cannot be archived using an outdated recovery check.
 Before archival, the plugin reads the saved current PCB and sibling PCBs in the

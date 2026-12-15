@@ -44,6 +44,7 @@ def _export(
     original_board_identity: Optional[str] = None,  # noqa: UP045
     resolution_error: Optional[Exception] = None,  # noqa: UP045
     backup: Any = FileExistsError("already backed up"),
+    legacy_active: bool = False,
 ) -> tuple[SimpleNamespace, MagicMock]:
     """Run export_to_schematic on a minimal window and return it and the exporter."""
     mainwindow, _wx = mainwindow_module
@@ -71,6 +72,10 @@ def _export(
     ]
     monkeypatch.setattr(mainwindow, "SchematicExport", MagicMock(return_value=exporter))
     monkeypatch.setattr(mainwindow, "SchematicLockedError", SchematicLockedError)
+    if legacy_active:
+        monkeypatch.setattr(
+            mainwindow, "_legacy_table_may_be_active", lambda _dbfile: True
+        )
     backup_schematics = MagicMock(side_effect=backup)
     monkeypatch.setattr(mainwindow, "backup_schematics", backup_schematics)
 
@@ -281,6 +286,56 @@ def test_locked_schematic_is_exported_when_the_user_insists(
     ]
     assert "User chose to continue" in _logged_warning(window.logger)
     wx.MessageBox.assert_not_called()
+
+
+@pytest.mark.parametrize("variant", [False, True])
+def test_active_legacy_table_asks_for_locks_on_an_unchanged_save(
+    mainwindow_module, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, variant: bool
+) -> None:
+    """Retirement reads the schematic, so its lock is confirmed even with nothing to write."""
+    _mainwindow, wx = mainwindow_module
+    _lock_dialog(wx, wx.ID_YES)
+    root = str(tmp_path / "board.kicad_sch")
+    controller = MagicMock() if variant else None
+    if controller is not None:
+        controller.export_to_schematic.side_effect = [_locked(tmp_path), None]
+
+    _window, exporter = _export(
+        mainwindow_module,
+        monkeypatch,
+        tmp_path,
+        load_results=(_locked(tmp_path), None),
+        controller=controller,
+        legacy_active=True,
+    )
+
+    export = controller.export_to_schematic if variant else exporter.load_schematic
+    assert export.call_args_list == [
+        call([root], check_unchanged_locks=True),
+        call([root], approved_locks=[root], check_unchanged_locks=True),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("plan", "active"),
+    [
+        (SimpleNamespace(active_table=False), False),
+        (SimpleNamespace(active_table=True), True),
+        (OSError("unreadable"), True),
+    ],
+    ids=["retired", "active", "unreadable"],
+)
+def test_legacy_table_probe_counts_an_unreadable_database_as_active(
+    mainwindow_module, monkeypatch: pytest.MonkeyPatch, plan: Any, active: bool
+) -> None:
+    """A database that cannot be read may still hold recovery data."""
+    mainwindow, _wx = mainwindow_module
+    probe = MagicMock(
+        side_effect=plan if isinstance(plan, Exception) else None, return_value=plan
+    )
+    monkeypatch.setattr(mainwindow, "plan_legacy_migration", probe)
+
+    assert mainwindow._legacy_table_may_be_active("project.db") is active
 
 
 def test_export_failure_is_logged_and_reported(

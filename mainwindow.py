@@ -253,6 +253,16 @@ class KicadProvider:
         return kicad_pcbnew
 
 
+def _legacy_table_may_be_active(dbfile: str) -> bool:
+    """Report an active legacy table, counting an unreadable database as active."""
+    try:
+        return plan_legacy_migration(
+            dbfile, (), lambda _component_id: None
+        ).active_table
+    except (sqlite3.Error, OSError, ValueError, RuntimeError):
+        return True
+
+
 class JLCPCBTools(wx.Frame):
     """JLCPCBTools main application window."""
 
@@ -3980,6 +3990,10 @@ class JLCPCBTools(wx.Frame):
                 self.logger.info(
                     "No project schematic found; finalizing native assignment recovery"
                 )
+            elif _legacy_table_may_be_active(self.store.dbfile):
+                # Retirement trusts the schematic files, so a lock means the
+                # editor may hold edits they lack, even when nothing changes.
+                schema_context["check_unchanged_locks"] = True
             controller = getattr(self, "_variant_controller", None)
 
             def export(**approval: object) -> Optional[bool]:

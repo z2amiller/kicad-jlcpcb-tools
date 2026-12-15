@@ -700,6 +700,7 @@ class VariantMainController:
         *,
         root_uuids: Optional[Mapping[str, str]] = None,
         shared_project: bool = False,
+        check_unchanged_locks: bool = False,
     ) -> ExportOutcome:
         """Save current Default fields and return preservation coverage to close."""
         from ..schematicexport import SchematicExport  # noqa: PLC0415
@@ -713,6 +714,8 @@ class VariantMainController:
                 context["root_uuids"] = root_uuids
             if shared_project:
                 context["shared_project"] = True
+            if check_unchanged_locks:
+                context["check_unchanged_locks"] = True
             return SchematicExport(self.dialog).load_schematic(
                 paths,
                 approved_locks=approved_locks,

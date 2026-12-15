@@ -1,7 +1,7 @@
 """Export Default PCB assignments through authenticated schematic UUID paths."""
 
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 import logging
 import os
@@ -55,7 +55,9 @@ class ExportOutcome:
     """Completed writes and assignment preservation, separate from recovery retirement.
 
     IDs name native footprints, never display references. A successful partial
-    save still returns normally; filesystem, parse and lock failures raise.
+    save still returns normally; filesystem, parse and lock failures raise. A
+    lock on a save that changes nothing raises only when the caller asks;
+    otherwise it leaves retirement_eligible false.
     """
 
     saved: tuple[str, ...] = ()
@@ -164,14 +166,19 @@ class SchematicExport:
         snapshot: Optional[DefaultSchematicSnapshot] = None,
         shared_project: bool = False,
         root_uuids: Optional[Mapping[str, str]] = None,
+        check_unchanged_locks: bool = False,
     ) -> ExportOutcome:
         """Write safe linked assignments and report every preserved PCB assignment.
 
         Links contain the real root UUID, sheet UUIDs, and placed-symbol UUID.
         All instances of a physical symbol must agree independently for LCSC,
         BOM and POS. Missing fields preserve; only explicit empty fields clear.
-        Parsing, locks and permissions are checked for the whole hierarchy
-        before the first write. Existing atomic backups remain in force.
+        Parsing is checked for the whole hierarchy before the first write. A
+        save that changes no sheet writes nothing and needs no lock or
+        permission check. Otherwise every sheet and the project schematic must
+        be free of unapproved locks, since Schematic Editor saves every sheet
+        it holds, and each sheet being written must be writable. Existing
+        atomic backups remain in force.
         """
         self._require_default(variant_name)
         captured = self._snapshot(parts, snapshot)
@@ -181,16 +188,6 @@ class SchematicExport:
             root_uuids=root_uuids,
         )
         encountered = list(index.encountered_paths)
-        project_schematic = project_schematic_path(
-            getattr(self.parent, "project_path", None),
-            getattr(self.parent, "board_name", None),
-            self._project_name,
-        )
-        lock_paths = list(encountered)
-        if project_schematic and project_schematic not in lock_paths:
-            lock_paths.append(project_schematic)
-        assert_schematics_not_locked(lock_paths, approved_locks)
-        assert_schematics_writable(encountered)
 
         version = GetBuildVersion()
         major = version.partition(".")[0]
@@ -217,10 +214,32 @@ class SchematicExport:
             for path in encountered
             if rendered[index.file_paths[path]] != index.texts[index.file_paths[path]]
         ]
-        if backup_root is not None and changed:
-            prepare_schematic_backups(changed, backup_root)
-            # Unchanged sheets count too: their backups must survive the save
-            assert_distinct_schematic_backups(encountered, backup_root)
+        project_schematic = project_schematic_path(
+            project_path,
+            getattr(self.parent, "board_name", None),
+            self._project_name,
+        )
+        lock_paths = list(encountered)
+        if project_schematic and project_schematic not in lock_paths:
+            lock_paths.append(project_schematic)
+        if not changed:
+            # Nothing is written, so a lock needs no prompt. Schematic Editor
+            # may still hold unsaved edits, though, so the files on disk are
+            # not proof enough to retire legacy recovery data. A caller that
+            # relies on this read asks for the lock to be reported instead.
+            try:
+                assert_schematics_not_locked(lock_paths, approved_locks)
+            except SchematicLockedError:
+                if check_unchanged_locks:
+                    raise
+                outcome = replace(outcome, retirement_eligible=False)
+        else:
+            assert_schematics_not_locked(lock_paths, approved_locks)
+            assert_schematics_writable(changed)
+            if backup_root is not None:
+                prepare_schematic_backups(changed, backup_root)
+                # Unchanged sheets count too: their backups must survive the save
+                assert_distinct_schematic_backups(encountered, backup_root)
         # Preserve every independently named hardlink, but write symlink aliases
         # only once so a second write cannot replace its original backup.
         written: set[tuple[int, int]] = set()

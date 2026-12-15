@@ -158,6 +158,14 @@ def test_schematic_autosave_lock_reaches_parent_and_accepts_explicit_approval(
             assert '(property "LCSC" "C111"' in path.read_text(encoding="utf-8")
             assert ui.controller.session.output_variant == "A"
             assert not ui.messages
+            # Nothing left to write: the lock blocks only a caller that asks.
+            assert not ui.controller.export_to_schematic(
+                [str(path)]
+            ).retirement_eligible
+            with pytest.raises(safety.SchematicLockedError):
+                ui.controller.export_to_schematic(
+                    [str(path)], check_unchanged_locks=True
+                )
         finally:
             lock.unlink()
             path.unlink()
