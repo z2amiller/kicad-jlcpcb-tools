@@ -477,6 +477,7 @@ def _load_schematic(
     board_name: str = "board.kicad_pcb",
     pcbnew: Optional[types.SimpleNamespace] = None,  # noqa: UP045
     approved_locks: Sequence[str] = (),
+    check_unchanged_locks: bool = False,
 ) -> Any:
     """Load selected paths with an explicitly captured Default PCB inventory."""
     parent = types.SimpleNamespace(
@@ -491,6 +492,7 @@ def _load_schematic(
         [str(path) for path in paths],
         approved_locks=approved_locks,
         parts=_fixture_parts(paths, parts),
+        check_unchanged_locks=check_unchanged_locks,
     )
 
 
@@ -1178,6 +1180,135 @@ def _sheet(version: int, file_name: str, sheet_uuid: Optional[str] = None) -> st
 
 
 @pytest.mark.parametrize("version", [7, 8], ids=["kicad7", "kicad8+"])
+def test_save_that_changes_nothing_passes_a_lock_without_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int
+) -> None:
+    """With nothing to write, an open Schematic Editor need not be closed.
+
+    Its unsaved edits may still differ from the files, so the save does not
+    count as evidence for retiring legacy recovery data until the lock is
+    approved or gone.
+    """
+    path = tmp_path / "board.kicad_sch"
+    path.write_text(_schematic(version, "yes", ("RV2",)), encoding="utf-8")
+    parts = [_part("RV2", "C101", False)]
+    assert _load_schematic(
+        tmp_path, monkeypatch, version, [path], parts
+    ).retirement_eligible
+    saved = path.read_bytes()
+    backup = _backup(path, tmp_path).read_bytes()
+    (tmp_path / "~board.kicad_sch.lck").write_text(
+        '{"hostname":"mac","username":"alice"}', encoding="utf-8"
+    )
+
+    outcome = _load_schematic(tmp_path, monkeypatch, version, [path], parts)
+    approved = _load_schematic(
+        tmp_path, monkeypatch, version, [path], parts, approved_locks=[str(path)]
+    )
+    with pytest.raises(
+        SchematicLockedError, match="'board.kicad_sch' is locked by alice@mac"
+    ):
+        _load_schematic(
+            tmp_path, monkeypatch, version, [path], parts, check_unchanged_locks=True
+        )
+    approved_check = _load_schematic(
+        tmp_path,
+        monkeypatch,
+        version,
+        [path],
+        parts,
+        approved_locks=[str(path)],
+        check_unchanged_locks=True,
+    )
+
+    assert outcome.saved
+    assert not outcome.retirement_eligible
+    assert approved.retirement_eligible
+    assert approved_check.retirement_eligible
+    assert path.read_bytes() == saved
+    assert _backup(path, tmp_path).read_bytes() == backup
+
+
+@pytest.mark.parametrize("version", [7, 8], ids=["kicad7", "kicad8+"])
+def test_lock_beside_an_unchanged_root_still_stops_a_child_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int
+) -> None:
+    """Schematic Editor saves every sheet it holds, so its root lock guards the child."""
+    root = tmp_path / "board.kicad_sch"
+    child = tmp_path / "child.kicad_sch"
+    original = _schematic(version, "yes", ("R1",), reference="R1")
+    child.write_text(original, encoding="utf-8")
+    root_text = (
+        '(kicad_sch\n  (uuid "root")\n'
+        + _sheet(version, child.name, "sheet-child")
+        + ")\n"
+    )
+    root.write_text(root_text, encoding="utf-8")
+    (tmp_path / "~board.kicad_sch.lck").write_text(
+        '{"hostname":"mac","username":"alice"}', encoding="utf-8"
+    )
+    rows = [
+        {
+            **_part("R1", "C100", False),
+            "component_id": "fp-child",
+            "schematic_path": "/root/sheet-child/symbol-R1",
+        }
+    ]
+
+    with pytest.raises(
+        SchematicLockedError, match="'board.kicad_sch' is locked by alice@mac"
+    ):
+        _load_schematic(tmp_path, monkeypatch, version, [root], rows)
+
+    assert root.read_text(encoding="utf-8") == root_text
+    assert child.read_text(encoding="utf-8") == original
+    assert not list(tmp_path.rglob("*_old"))
+
+
+@pytest.mark.parametrize("version", [7, 8], ids=["kicad7", "kicad8+"])
+def test_lock_on_an_unchanged_parent_sheet_still_stops_a_write_below_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int
+) -> None:
+    """A sheet opened on its own in Schematic Editor would save the sheets below it."""
+    root = tmp_path / "board.kicad_sch"
+    middle = tmp_path / "middle.kicad_sch"
+    leaf = tmp_path / "leaf.kicad_sch"
+    original = _schematic(version, "yes", ("R1",), reference="R1")
+    leaf.write_text(original, encoding="utf-8")
+    middle_text = (
+        '(kicad_sch\n  (uuid "middle")\n'
+        + _sheet(version, leaf.name, "sheet-leaf")
+        + ")\n"
+    )
+    middle.write_text(middle_text, encoding="utf-8")
+    root.write_text(
+        '(kicad_sch\n  (uuid "root")\n'
+        + _sheet(version, middle.name, "sheet-middle")
+        + ")\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "~middle.kicad_sch.lck").write_text(
+        '{"hostname":"mac","username":"alice"}', encoding="utf-8"
+    )
+    rows = [
+        {
+            **_part("R1", "C100", False),
+            "component_id": "fp-leaf",
+            "schematic_path": "/root/sheet-middle/sheet-leaf/symbol-R1",
+        }
+    ]
+
+    with pytest.raises(
+        SchematicLockedError, match="'middle.kicad_sch' is locked by alice@mac"
+    ):
+        _load_schematic(tmp_path, monkeypatch, version, [root], rows)
+
+    assert middle.read_text(encoding="utf-8") == middle_text
+    assert leaf.read_text(encoding="utf-8") == original
+    assert not list(tmp_path.rglob("*_old"))
+
+
+@pytest.mark.parametrize("version", [7, 8], ids=["kicad7", "kicad8+"])
 def test_export_writes_nothing_while_the_schematic_is_locked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int
 ) -> None:
@@ -1699,11 +1830,11 @@ def test_export_writes_nothing_when_a_sheet_is_not_utf8(
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
 @pytest.mark.parametrize("version", [7, 8], ids=["kicad7", "kicad8+"])
-def test_export_writes_nothing_when_a_sheet_is_read_only(
+def test_unchanged_read_only_sheet_does_not_block_the_export(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int
 ) -> None:
-    """A read-only sheet, which KiCad would refuse to save, stops the export first."""
-    child, _child_text = _two_named_child(
+    """A read-only sheet the export leaves alone does not stop the other sheets."""
+    child, child_text = _two_named_child(
         tmp_path, version, "child.kicad_sch", "child.kicad_sch"
     )
     root = tmp_path / "board.kicad_sch"
@@ -1711,8 +1842,52 @@ def test_export_writes_nothing_when_a_sheet_is_read_only(
     child.chmod(0o444)
     parts = [_part("RV2", "C101", False), _part("RV3", "C110", False)]
 
-    with pytest.raises(PermissionError, match="'child.kicad_sch' is read-only"):
-        _load_schematic(tmp_path, monkeypatch, version, [root], parts)
+    _load_schematic(tmp_path, monkeypatch, version, [root], parts)
+
+    assert _lcsc_values(root) == ["C101"]
+    assert _backup(root, tmp_path).read_text(encoding="utf-8") == root_text
+    assert child.read_text(encoding="utf-8") == child_text
+    assert not os.access(child, os.W_OK)
+    assert not _backup(child, tmp_path).exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+@pytest.mark.parametrize("version", [7, 8], ids=["kicad7", "kicad8+"])
+def test_export_writes_nothing_when_a_changed_sheet_is_read_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int
+) -> None:
+    """A read-only sheet that would change, which KiCad refuses to save, stops all writes."""
+    root = tmp_path / "board.kicad_sch"
+    first, second = tmp_path / "first.kicad_sch", tmp_path / "second.kicad_sch"
+    original = _schematic(version, "yes", ("R1",), reference="R1")
+    first.write_text(original, encoding="utf-8")
+    second.write_text(original, encoding="utf-8")
+    second.chmod(0o444)
+    root_text = (
+        '(kicad_sch\n  (uuid "root")\n'
+        + _sheet(version, first.name, "sheet-first")
+        + _sheet(version, second.name, "sheet-second")
+        + ")\n"
+    )
+    root.write_text(root_text, encoding="utf-8")
+    rows = [
+        {
+            **_part("R1", "C100", True),
+            "component_id": "fp-first",
+            "schematic_path": "/root/sheet-first/symbol-R1",
+        },
+        {
+            **_part("R1", "C200", False),
+            "component_id": "fp-second",
+            "schematic_path": "/root/sheet-second/symbol-R1",
+        },
+    ]
+
+    with pytest.raises(PermissionError, match="'second.kicad_sch' is read-only"):
+        _load_schematic(tmp_path, monkeypatch, version, [root], rows)
+
+    for path in (first, second):
+        assert path.read_text(encoding="utf-8") == original
     assert root.read_text(encoding="utf-8") == root_text
     assert not list(tmp_path.rglob("*_old"))
 
