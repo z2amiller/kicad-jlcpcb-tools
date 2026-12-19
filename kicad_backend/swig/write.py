@@ -37,6 +37,7 @@ from ..edits import (
     edited_record,
     edited_state,
     same_state,
+    write_refused,
 )
 from ..records import ComponentEdit, ComponentState, VariantRecord, variant_revision
 from .dialects import Dialect
@@ -244,19 +245,20 @@ def apply_edits(
 
     ``pcbnew`` makes the records a variant edit writes. The caller owns
     KiCad's undo step. A failed write that is undone raises EditRejected
-    with KiCad's message; one that cannot be undone raises
-    EditRecoveryFailed, and the board must be inspected and reopened.
+    naming the footprint and KiCad's message; one that cannot be undone
+    raises EditRecoveryFailed, and the board must be inspected and reopened.
     """
     prepared = _prepare(board, dialect, edits)
     applied: list[_Planned] = []
+    writing: Optional[tuple[str, str]] = None  # noqa: UP045
     try:
         for planned in prepared:
+            writing = (str(planned.footprint.GetReference()), planned.edit.variant)
             applied.append(planned)
             _write(planned.footprint, dialect, pcbnew, planned)
             if not _written(planned.footprint, dialect, planned):
-                raise RuntimeError(
-                    "Native board setter did not preserve the requested part state"
-                )
+                raise RuntimeError("KiCad did not keep what was written")
+        writing = None
         # A footprint edited for itself and for its variants is marked once.
         touched = {id(planned.footprint): planned.footprint for planned in applied}
         for footprint in touched.values():
@@ -270,4 +272,6 @@ def apply_edits(
             raise EditRecoveryFailed(EDIT_RECOVERY_FAILED) from error
         if isinstance(error, BackendError):
             raise
-        raise EditRejected(str(error)) from error
+        if writing is None:
+            raise EditRejected(str(error)) from error
+        raise write_refused(*writing, error) from error

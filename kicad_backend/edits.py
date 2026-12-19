@@ -100,6 +100,15 @@ def check_unshared(reference: str, uuid_count: int) -> None:
         )
 
 
+def write_refused(reference: str, variant: str, error: BaseException) -> EditRejected:
+    """Name the footprint whose write failed, once the batch has been put back."""
+    where = f'{reference} in design variant "{variant}"' if variant else reference
+    reason = str(error) or type(error).__name__
+    return EditRejected(
+        f"Writing {where} failed: {reason}. The board was put back as it was."
+    )
+
+
 def copies(state: ComponentState) -> dict[str, list[tuple[str, bool]]]:
     """Return (text, visible) of every field of each name, in the footprint's order.
 

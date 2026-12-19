@@ -16,10 +16,16 @@ from . import (
     BoardChanged,
     BoardLock,
     EditRecoveryFailed,
-    EditRejected,
     StaleTarget,
 )
-from .edits import check_batch, check_unshared, copies, edited_record, edited_state
+from .edits import (
+    check_batch,
+    check_unshared,
+    copies,
+    edited_record,
+    edited_state,
+    write_refused,
+)
 from .records import (
     BoardInfo,
     BoardSnapshot,
@@ -328,18 +334,19 @@ class FakeBackend:
             written: list[
                 tuple[_Planned, Union[ComponentRecord, VariantRecord, None]]
             ] = []
+            reference = ""
             try:
                 for planned in prepared:
                     reference = self.components[planned.place].reference
                     written.append((planned, self._write(planned)))
                     if planned.key in self.fail_writes:
-                        raise RuntimeError(f"Writing {reference} failed")
+                        raise RuntimeError("KiCad refused it")
             except RuntimeError as error:
                 for planned, before in reversed(written):
                     if planned.key not in self.fail_restores:
                         self._restore(planned, before)
                 if any(planned.key in self.fail_restores for planned, _ in written):
                     raise EditRecoveryFailed(EDIT_RECOVERY_FAILED) from error
-                raise EditRejected(str(error)) from error
+                raise write_refused(reference, written[-1][0].variant, error) from error
             self.applied.append(label)
             return self.snapshot()
