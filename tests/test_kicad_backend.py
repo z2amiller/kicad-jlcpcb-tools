@@ -388,6 +388,14 @@ def test_an_edit_holds_its_operations_as_tuples(backend: SimpleNamespace) -> Non
     assert edit.flags == (("exclude_from_bom", True),)
 
 
+def test_an_edit_refuses_one_name_given_as_the_fields_to_drop(
+    backend: SimpleNamespace,
+) -> None:
+    """A string would drop one field per letter, so it is refused as made."""
+    with pytest.raises(TypeError, match="not one name"):
+        backend.records.ComponentEdit("uuid", "revision", variant="A", use_base="Value")
+
+
 def test_a_default_edit_names_the_footprints_key_and_quotes_its_revision(
     backend: SimpleNamespace,
 ) -> None:
@@ -416,7 +424,13 @@ def test_a_default_edit_names_the_footprints_key_and_quotes_its_revision(
         {"field_visibility": (("LCSC", 0),)},
         {"flags": (("exclude_from_bom", 1),)},
         {"flags": (("exclude_from_bom", True), ("exclude_from_bom", False))},
-        {"flags": (("dnp", True),)},
+        {"flags": (("dnp", True), ("dnp", False))},
+        {"use_base": ("LCSC",)},
+        {"variant": "A", "use_base": ("",)},
+        {"variant": "A", "use_base": ("LCSC", "LCSC")},
+        {"variant": "A", "use_base": ("LCSC",), "set_fields": (("LCSC", "C1"),)},
+        {"variant": "A", "field_visibility": (("LCSC", False),)},
+        {"variant": 1},
     ],
 )
 def test_a_malformed_edit_is_rejected_before_the_board_is_read(
