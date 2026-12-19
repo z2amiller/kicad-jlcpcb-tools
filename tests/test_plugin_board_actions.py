@@ -180,7 +180,8 @@ def harness() -> Iterator[Any]:
         ),
     }
     with load_siblings(package, ("plugin",), stubs) as modules:
-        editor.plugin = modules["plugin"].JLCPCBPlugin()
+        state.plugin_type = modules["plugin"].JLCPCBPlugin
+        editor.plugin = state.plugin_type()
         yield state
 
 
@@ -198,6 +199,23 @@ def test_edit_after_save_uses_native_action_without_opening_another_window(
     editor = harness.editor
     editor.dirty = False  # User saves while the modeless plugin remains open.
     action(lambda: editor.board.fields.update(R1="C300"))
+    assert editor.board.fields["R1"] == "C300"
+    assert editor.dirty
+    assert editor.undo[-1]["R1"] == "C100"
+    assert editor.events == [71]
+    assert len(harness.windows) == 1
+
+
+def test_an_open_windows_edit_runs_through_a_plugin_kicad_registered_since(
+    harness: Any,
+) -> None:
+    """KiCad's plugin reload registers a new instance, which its menu command runs."""
+    action = open_window(harness)
+    editor = harness.editor
+    editor.plugin = harness.plugin_type()
+
+    action(lambda: editor.board.fields.update(R1="C300"))
+
     assert editor.board.fields["R1"] == "C300"
     assert editor.dirty
     assert editor.undo[-1]["R1"] == "C100"

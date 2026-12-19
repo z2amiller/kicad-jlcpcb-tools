@@ -22,8 +22,11 @@ from .read import board_identity
 class ActionDispatcher:
     """Queue writes for the action plugin's Run() and send its menu command.
 
-    One dispatcher belongs to one plugin. While the plugin's own Run()
-    opens the window, writes run at once: KiCad's wrapper is already open.
+    Keep one for the plugin as long as KiCad runs. KiCad registers a new
+    plugin instance each time it reloads its plugins, and the menu command
+    runs the latest, which must find a write queued from a window an earlier
+    instance opened. While the plugin's own Run() opens a window, writes run
+    at once: KiCad's wrapper is already open.
     """
 
     def __init__(self, pcbnew: Any, name: str) -> None:

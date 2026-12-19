@@ -139,6 +139,7 @@ def test_pcm_archive_retains_runtime_resources_and_licenses(pcm_archive: Path) -
         "default_settings.json",
         "__init__.py",
         "plugin.py",
+        "plugin_run.py",
         "fabrication_archive.py",
         "kicad_backend/__init__.py",
         "kicad_backend/swig/read.py",

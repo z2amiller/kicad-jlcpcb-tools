@@ -1,6 +1,5 @@
 """Contains the Action Plugin."""
 
-from functools import partial
 import os
 import sys
 
@@ -8,16 +7,19 @@ import pcbnew  # pylint: disable=import-error
 import wx
 
 from .core.plugin_version import plugin_version
-from .kicad_backend import Unsupported
-from .kicad_backend.swig.commit import ActionDispatcher
-from .kicad_backend.swig.dialects import select
 
 # Read when KiCad loads the plugin, which it does again after a PCM update.
 VERSION = plugin_version()
 
 
 class JLCPCBPlugin(pcbnew.ActionPlugin):
-    """JLCPCBPlugin instance of ActionPlugin."""
+    """JLCPCBPlugin instance of ActionPlugin.
+
+    KiCad registers a new instance each time it reloads its plugins, and
+    forgets the modules the last load imported. So this module imports only
+    its version check while loading, and Run() imports the rest, which every
+    later instance then shares; plugin_run.py says why.
+    """
 
     def defaults(self) -> None:
         """Define defaults."""
@@ -30,60 +32,43 @@ class JLCPCBPlugin(pcbnew.ActionPlugin):
         self.show_toolbar_button = True
         path, _ = os.path.split(os.path.abspath(__file__))
         self.icon_file_name = os.path.join(path, "jlcpcb-icon.png")
-        self._actions = ActionDispatcher(pcbnew, self.name)
 
     def Run(self) -> None:
         """Open the modeless window or execute one native menu-dispatched edit."""
-        try:
-            select(pcbnew)
-        except Unsupported as error:
-            wx.MessageBox(
-                str(error), "Unsupported KiCad version", wx.OK | wx.ICON_ERROR
-            )
-            return
-
-        if self._actions.run_pending():
-            return
-
-        # After a PCM update in a running KiCad, the files, the plugin and its
-        # window can be from different versions. A PCB editor started on its
-        # own doesn't reload the plugin, and KiCad's reload keeps a window
-        # module already imported. Importing the window now would bind new code
-        # to the old plugin's modules, so check first.
-        installed = plugin_version()
+        # After a PCM update in a running KiCad, the files, the plugin and the
+        # modules an earlier Run() imported can be from different versions.
+        # KiCad's reload keeps those modules, and a PCB editor started on its
+        # own doesn't reload the plugin at all. Using kept modules of another
+        # version, or importing new files into old ones, would bind two
+        # versions' code, so check first. Builds before plugin_run.py kept
+        # only the window.
+        run = sys.modules.get(f"{__package__}.plugin_run")
         window = sys.modules.get(f"{__package__}.mainwindow")
-        if installed != VERSION or (
-            window is not None and getattr(window, "LOADED_VERSION", None) != VERSION
+        # A write an open window queued runs in that window's code; this calls
+        # only plugin_run, so plugin_run alone must be this version.
+        if (
+            run is not None
+            and getattr(run, "LOADED_VERSION", None) == VERSION
+            and run.run_pending(self.name)
         ):
-            wx.MessageBox(
-                f"JLCPCB Tools {installed} was installed while KiCad was running. "
-                "Restart KiCad to use it.",
-                "JLCPCB Tools",
-                wx.OK | wx.ICON_INFORMATION,
-            )
             return
+        installed = plugin_version()
+        if installed == VERSION and all(
+            getattr(module, "LOADED_VERSION", None) == VERSION
+            for module in (run, window)
+            if module is not None
+        ):
+            from . import plugin_run  # noqa: PLC0415
 
-        from .mainwindow import JLCPCBTools  # noqa: PLC0415
-
-        try:
-            frames = [
-                frame
-                for frame in wx.GetTopLevelWindows()
-                if frame
-                and not frame.IsBeingDeleted()
-                and hasattr(frame, "GetMenuBar")
-                and self._actions.menu_id(frame) is not None
-            ]
-            if len(frames) != 1:
-                raise RuntimeError(
-                    "Unable to identify the PCB editor's JLCPCB Tools command"
-                )
-            context = (frames[0], self._actions.board_id())
-            with self._actions.opening():
-                dialog = JLCPCBTools(
-                    None, commit=partial(self._actions.run, context=context)
-                )
-                dialog.Center()
-                dialog.Show()
-        except Exception as exc:
-            wx.MessageBox(str(exc), "JLCPCB Tools", wx.OK | wx.ICON_ERROR)
+            # plugin_run reads VERSION again when it first loads, and an
+            # update can land in between.
+            if plugin_run.LOADED_VERSION == VERSION:
+                plugin_run.open_window(pcbnew, self.name)
+                return
+            installed = plugin_run.LOADED_VERSION
+        wx.MessageBox(
+            f"JLCPCB Tools {installed} was installed while KiCad was running. "
+            "Restart KiCad to use it.",
+            "JLCPCB Tools",
+            wx.OK | wx.ICON_INFORMATION,
+        )
