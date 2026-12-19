@@ -388,6 +388,14 @@ def test_an_edit_holds_its_operations_as_tuples(backend: SimpleNamespace) -> Non
     assert edit.flags == (("exclude_from_bom", True),)
 
 
+def test_an_edit_refuses_one_name_given_as_the_fields_to_drop(
+    backend: SimpleNamespace,
+) -> None:
+    """A string would drop one field per letter, so it is refused as made."""
+    with pytest.raises(TypeError, match="not one name"):
+        backend.records.ComponentEdit("uuid", "revision", variant="A", use_base="Value")
+
+
 def test_a_default_edit_names_the_footprints_key_and_quotes_its_revision(
     backend: SimpleNamespace,
 ) -> None:

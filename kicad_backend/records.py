@@ -399,6 +399,8 @@ class ComponentEdit:
             object.__setattr__(
                 self, name, tuple(tuple(pair) for pair in getattr(self, name))
             )
+        if isinstance(self.use_base, str):
+            raise TypeError("use_base takes a sequence of field names, not one name")
         object.__setattr__(self, "use_base", tuple(self.use_base))
 
 
