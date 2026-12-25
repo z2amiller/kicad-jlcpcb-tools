@@ -26,6 +26,9 @@ from .notify import Notice, Notifier
 from .preferences import Preferences
 
 if TYPE_CHECKING:
+    from ..fabrication import Fabrication
+    from ..generation_review import Finding
+    from .generation import Generation
     from .variants import VariantCache, VariantSession
 
 
@@ -208,6 +211,30 @@ class PluginSession:
         from .variants import VariantSession
 
         return VariantSession(self, cache)
+
+    def open_generation(
+        self,
+        fabrication: "Fabrication",
+        variants: Optional["VariantSession"] = None,  # noqa: UP045
+        *,
+        count_placeholders: Callable[[], int],
+        run_drc: Callable[[], "list[Finding]"],
+    ) -> "Generation":
+        """Open one run of Generate; see ``Generation`` for its steps.
+
+        One run at a time: ending a second would let go of the first's capture.
+        """
+        from .generation import Generation
+
+        if self.generating:
+            raise RuntimeError("Generate is already running")
+        return Generation(
+            self,
+            fabrication,
+            variants,
+            count_placeholders=count_placeholders,
+            run_drc=run_drc,
+        )
 
     def write(
         self,
