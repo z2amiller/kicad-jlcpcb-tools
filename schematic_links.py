@@ -9,7 +9,7 @@ from typing import Optional
 import unicodedata
 
 from .part_assignments import ResolvedAssignment, resolve_assignment
-from .schematic_fields import _arguments, _children, _Form, _forms
+from .schematic_fields import _arguments, _children, _Form, _forms, _property_arguments
 
 TargetKey = tuple[str, str]
 
@@ -145,8 +145,10 @@ def _fields(text: str, forms: Iterable[_Form]) -> dict[str, str]:
     """Read direct fields without treating variant or library fields as base."""
     fields: dict[str, str] = {}
     for form in forms:
-        args = _arguments(text, form)
-        if form.name == "property" and len(args) >= 2:
+        if form.name != "property":
+            continue
+        args = _property_arguments(text, form)
+        if len(args) >= 2:
             name, value = args[0].text, args[1].text
             if name in fields:
                 raise ValueError(f"Duplicate schematic property '{name}'")

@@ -134,6 +134,18 @@ def _arguments(text: str, form: _Form) -> list[_Atom]:
     return arguments
 
 
+def _property_arguments(text: str, form: _Form) -> list[_Atom]:
+    """Read a property's name and value, skipping KiCad's private-field keyword.
+
+    KiCad writes `(property private "name" "value")`. It always quotes the name,
+    so a public field that is itself named "private" is not the keyword.
+    """
+    arguments = _arguments(text, form)
+    if arguments and text[arguments[0].start : arguments[0].end] == "private":
+        return arguments[1:]
+    return arguments
+
+
 def _insertion_layout(text: str, position: int) -> tuple[str, str]:
     """Use the anchor's line ending and indentation without normalizing source text."""
     previous = max(text.rfind("\n", 0, position), text.rfind("\r", 0, position))
@@ -208,7 +220,8 @@ def update_symbol_fields(
         properties = [
             (form, args[0].text, args[1])
             for form in children
-            if form.name == "property" and len(args := _arguments(text, form)) >= 2
+            if form.name == "property"
+            and len(args := _property_arguments(text, form)) >= 2
         ]
         reference = next(
             (form for form, name, _value in properties if name == "Reference"),

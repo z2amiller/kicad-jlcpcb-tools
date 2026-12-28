@@ -121,6 +121,61 @@ def test_native_escaped_metadata_names_and_values_keep_their_original_bytes(
     }
 
 
+@pytest.mark.parametrize("excluded", [False, True], ids=["in-bom", "excluded"])
+def test_private_library_fields_keep_their_own_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, excluded: bool
+) -> None:
+    """KiCad's bare `private` keyword is not the name every private field shares."""
+    private = (
+        '    (property private "KLC_S3.3" "The rectangle is not a symbol body")\n'
+        '    (property private "KLC_S4.1" "Some pins are on 50mil grid")\n'
+    )
+    original = _schematic(10, "yes", ("R1",), reference="R1").replace(
+        '    (property "LCSC"', private + '    (property "LCSC"', 1
+    )
+    expected = original.replace('"LCSC" "OLD"', '"LCSC" "C200"')
+    if excluded:
+        expected = expected.replace("    (in_bom yes)", "    (in_bom no)", 1)
+
+    target = _save(tmp_path, monkeypatch, 10, original, expected, excluded=excluded)
+
+    assert dict(target.fields) == {
+        "Reference": "R1",
+        "KLC_S3.3": "The rectangle is not a symbol body",
+        "KLC_S4.1": "Some pins are on 50mil grid",
+        "LCSC": "C200",
+    }
+
+
+@pytest.mark.parametrize("value", ["C200", ""], ids=["assignment", "clear"])
+def test_private_assignment_field_is_updated_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """A private LCSC field takes the new value instead of gaining a public twin."""
+    original = _schematic(10, "yes", ("R1",), reference="R1").replace(
+        '(property "LCSC" "OLD"', '(property private "LCSC" "C100"'
+    )
+    expected = original.replace('private "LCSC" "C100"', f'private "LCSC" "{value}"')
+
+    _save(tmp_path, monkeypatch, 10, original, expected, value)
+
+
+def test_public_field_named_private_is_not_the_keyword(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """KiCad quotes every field name, so only the bare word marks a private field."""
+    original = _schematic(10, "yes", ("R1",), reference="R1").replace(
+        '    (property "LCSC"',
+        '    (property "private" "LCSC")\n    (property "LCSC"',
+        1,
+    )
+    expected = original.replace('"LCSC" "OLD"', '"LCSC" "C200"')
+
+    target = _save(tmp_path, monkeypatch, 10, original, expected)
+
+    assert target.fields["private"] == "LCSC"
+
+
 @pytest.mark.parametrize("version", [7, 8], ids=["kicad7", "kicad8+"])
 def test_comments_between_native_property_arguments_do_not_hide_existing_alias(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int
