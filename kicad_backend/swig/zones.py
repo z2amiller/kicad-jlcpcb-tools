@@ -1,6 +1,6 @@
 """Fill a board's copper zones and find those left without copper."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any, Optional
 
 from .. import BackendError
@@ -21,25 +21,47 @@ def refill_zones(board: Any, pcbnew: Any) -> None:
         pcbnew.Refresh()
 
 
+def _copper_zones(board: Any, check: Callable[[], None]) -> Iterator[Any]:
+    """Yield the zones that can hold copper, those of footprints last.
+
+    Rule areas and zones on technical layers hold none. ``check`` is called
+    before each read of the board, and before each zone.
+    """
+
+    def in_order() -> Iterator[Any]:
+        check()
+        yield from each(board.Zones(), check)
+        for footprint in each(board.GetFootprints(), check):
+            yield from each(footprint.Zones(), check)
+
+    for zone in in_order():
+        if zone.IsOnCopperLayer() and not zone.GetIsRuleArea():
+            yield zone
+
+
 def zones_filled(board: Any, check: Callable[[], None] = unguarded) -> bool:
     """Return whether every copper zone is filled, and none marked to be again.
 
     ``check`` is called before each read of the board, and before each zone.
     """
-
-    def filled(zone: Any) -> bool:
-        """Pass over rule areas and zones on technical layers, which hold no copper."""
-        holds_copper = zone.IsOnCopperLayer() and not zone.GetIsRuleArea()
-        return not holds_copper or (zone.IsFilled() and not zone.NeedRefill())
-
-    check()
-    if not all(filled(zone) for zone in each(board.Zones(), check)):
-        return False
     return all(
-        filled(zone)
-        for footprint in each(board.GetFootprints(), check)
-        for zone in each(footprint.Zones(), check)
+        zone.IsFilled() and not zone.NeedRefill()
+        for zone in _copper_zones(board, check)
     )
+
+
+def refill_marked(board: Any, check: Callable[[], None] = unguarded) -> bool:
+    """Return whether KiCad has marked a copper zone to be filled again.
+
+    ``check`` is called before each read of the board, and before each zone.
+    """
+    return any(zone.NeedRefill() for zone in _copper_zones(board, check))
+
+
+def mark_refill(copy: Any) -> None:
+    """Mark every copper zone of a copy to be filled again."""
+    for zone in _copper_zones(copy, unguarded):
+        zone.SetNeedRefill(True)
 
 
 def _copy_point(point: Any) -> _Point:
