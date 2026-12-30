@@ -577,8 +577,11 @@ class FootprintCheck:
                     settled = [
                         lcsc for lcsc in asked if self._take_answer(lcsc, request)
                     ]
-                    # Another KiCad can have dropped one of these from the cache.
-                    settled += filter(self._judge_or_ask, recalled)
+                    for lcsc in recalled:
+                        # Another KiCad can have dropped it from the cache.  It
+                        # waits then, and its row shows that.
+                        self._judge_or_ask(lcsc)
+                    settled += recalled
                 except Exception as problem:
                     logger.exception("jlcfootprint: storing %s %s failed", kind, uuid)
                     error = reason(problem)

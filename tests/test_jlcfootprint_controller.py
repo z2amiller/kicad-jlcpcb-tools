@@ -764,8 +764,16 @@ def test_a_part_another_kicad_has_dropped_from_the_cache_is_asked_for(session):
     session.check.worker.run_pending()
     session.check.cache.clear()
     session.client.lookups.clear()
+    told = []
+    session.check.on_change = lambda keys: told.extend(
+        (key, session.check.checked(part).text)
+        for part in (q1, q2)
+        for key in keys
+        if key == part.key
+    )
     session.check.fetch_again(["C2132"])
     session.check.worker.run_pending()
+    assert told == [("Q2", "pending"), ("Q1", "180°"), ("Q2", "180°")]
     assert session.client.lookups == [["C2132"], ["C9"]]
     assert [verdict(session, part).rotation for part in (q1, q2)] == [180, 180]
 
