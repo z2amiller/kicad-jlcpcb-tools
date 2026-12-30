@@ -10,7 +10,7 @@ import time
 import pytest
 
 from jlcfootprint.boardfile import footprint_pads, parse_kicad_pcb
-from jlcfootprint.cache import NONE_RETRY_S, SCHEMA_VERSION, Cache
+from jlcfootprint.cache import NONE_RETRY_S, SCHEMA_VERSION, Cache, clear_file
 from jlcfootprint.easyeda_parse import (
     ComponentRecord,
     FootprintRecord,
@@ -196,15 +196,38 @@ def test_store_footprint_from_the_uuid_endpoint(cache):
     assert cache.part("C2132").record.footprint_origin == record.footprint_origin
 
 
-def test_forget_and_clear(cache):
-    """Forgetting a part keeps its footprint; clearing drops everything."""
-    cache.store(recorded("C2132"), now=1)
-    cache.forget("C2132")
-    assert cache.part("C2132") is None
-    assert cache.counts() == {"parts": 0, "packages": 1}
+def test_clear(cache):
+    """Clearing drops every part and every footprint."""
     cache.store(recorded("C2132"), now=1)
     cache.clear()
     assert cache.counts() == {"parts": 0, "packages": 0}
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        sqlite3.DatabaseError("file is not a database"),
+        sqlite3.OperationalError("unsupported file format"),
+        UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
+    ],
+)
+def test_a_damaged_file_is_deleted_when_cleared(cache, monkeypatch, problem):
+    """SQLite and Python report damage in several ways."""
+
+    def clear(_cache):
+        raise problem
+
+    monkeypatch.setattr(Cache, "clear", clear)
+    clear_file(cache.path)
+    assert not Path(cache.path).exists()
+
+
+def test_a_part_that_names_another_symbol_needs_it(cache):
+    """The pins it had are the old one's."""
+    cache.store(recorded("C2286"), now=1)
+    assert cache.needs("C2286") == set()
+    cache.store_lookup("C2286", "another", recorded("C2286").puuid, now=2)
+    assert cache.needs("C2286") == {"symbol"}
 
 
 def test_needs_follows_a_live_row_through_its_pieces(cache):
