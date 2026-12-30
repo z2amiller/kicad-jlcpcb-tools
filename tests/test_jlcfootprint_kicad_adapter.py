@@ -280,6 +280,27 @@ def test_a_part_cannot_drift_from_its_key(backend):
     assert replace(part, pads=part.pads[:2]).footprint_hash != part.footprint_hash
 
 
+def test_a_part_keeps_its_key_at_every_angle(backend):
+    """Turning a footprint moves its pads by up to a nanometre in its own frame, as KiCad does.
+
+    The result stored for the part, a rotation override included, is found by the key.
+    """
+    fake = backend.fake
+
+    def led(angle):
+        pads = [
+            fake.pad(
+                number=number, position_nm=placed((x, 0), angle), orientation_deg=angle
+            )
+            for number, x in (("1", -0.7875), ("2", 0.7875))
+        ]
+        return board_part(footprint(fake, "LED1", pads, orientation=angle))
+
+    parts = [led(angle) for angle in range(360)]
+    assert len({part.pads[1].x for part in parts}) > 1
+    assert {part.footprint_hash for part in parts} == {parts[0].footprint_hash}
+
+
 def test_the_verdict_key_includes_the_pin_functions(backend):
     """Swapped K/A functions give different keys; no function gives the pad hash itself."""
     fake = backend.fake
