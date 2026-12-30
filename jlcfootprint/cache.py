@@ -359,7 +359,7 @@ class Cache:
         with closing(self.connect()) as con, con:
             known = con.execute(
                 "SELECT symbol_uuid, symbol_pins_json, symbol_blob FROM lcsc_map"
-                " WHERE lcsc = ? AND symbol_uuid IS NOT NULL"
+                " WHERE lcsc = ? AND symbol_pins_json IS NOT NULL"
                 " AND ? IN (symbol_uuid, '')",
                 (lcsc, symbol_uuid),
             ).fetchone()

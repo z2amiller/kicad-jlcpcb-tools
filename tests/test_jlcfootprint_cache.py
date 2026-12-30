@@ -230,6 +230,13 @@ def test_a_part_that_names_another_symbol_needs_it(cache):
     assert cache.needs("C2286") == {"symbol"}
 
 
+def test_a_symbol_that_never_came_is_not_kept_once_none_is_named(cache):
+    """Nothing would ask for it any more, and the part would wait for it for good."""
+    cache.store_lookup("C1", "sym-1", "fp-1", now=1)
+    cache.store_lookup("C1", "", "fp-1", now=2)
+    assert cache.needs("C1") == {"footprint"}
+
+
 def test_needs_follows_a_live_row_through_its_pieces(cache):
     """No row asks for a lookup; the uuids ask for their documents; a complete row asks for nothing."""
     assert cache.needs("C1") == {"lookup"}
