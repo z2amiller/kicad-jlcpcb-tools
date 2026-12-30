@@ -110,8 +110,9 @@ def test_sorting_brings_the_parts_that_need_a_look_to_the_top(window_ui: Any) ->
     window_ui.run(check)
 
 
-def test_a_double_click_on_a_sign_opens_the_details(
-    window_ui: Any, tmp_path: Path
+@pytest.mark.parametrize("clicked", ["jlc_column", "correction_column"])
+def test_a_double_click_on_a_sign_or_a_rotation_opens_the_details(
+    window_ui: Any, tmp_path: Path, clicked: str
 ) -> None:
     """The dialog follows the check while it is open, and goes when it is closed."""
     _four_parts(window_ui)
@@ -144,7 +145,7 @@ def test_a_double_click_on_a_sign_opens_the_details(
             wx.dataview.DataViewEvent(
                 wx.dataview.wxEVT_DATAVIEW_ITEM_ACTIVATED,
                 control,
-                dialog.jlc_column,
+                getattr(dialog, clicked),
                 item,
             )
         )

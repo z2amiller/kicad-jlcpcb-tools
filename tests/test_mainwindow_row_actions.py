@@ -13,13 +13,19 @@ from .part_preferences_test_support import Footprint
 mainwindow = support.mainwindow
 make_window = support.make_window
 
-REF, BOM, POS, LCSC, JLC = 0, 6, 7, 3, 14
+REF, BOM, POS, LCSC, JLC, ROT = 0, 6, 7, 3, 14, 9
 
 
 def _columns(window: Any, *references: str) -> None:
     """Give the list its columns, and one row for each reference."""
     model = window.partlist_data_model
-    model.columns = {"REF_COL": REF, "BOM_COL": BOM, "POS_COL": POS, "JLC_COL": JLC}
+    model.columns = {
+        "REF_COL": REF,
+        "BOM_COL": BOM,
+        "POS_COL": POS,
+        "ROT_COL": ROT,
+        "JLC_COL": JLC,
+    }
     model.data = [[reference] for reference in references]
 
 
@@ -111,7 +117,7 @@ def _double_click(window: Any, column: int, *, on_macos: bool = False) -> Any:
     """
     columns = [
         SimpleNamespace(GetModelColumn=lambda model=model: model)
-        for model in (JLC, REF, LCSC, POS, BOM)
+        for model in (JLC, REF, LCSC, ROT, POS, BOM)
     ]
     window.footprint_list.GetColumns.return_value = columns
     window.footprint_list.GetColumnPosition.side_effect = columns.index
@@ -159,17 +165,21 @@ def test_a_row_activated_without_a_column_gets_a_part(
 
 
 @pytest.mark.parametrize("on_macos", [False, True])
+@pytest.mark.parametrize("column", [JLC, ROT])
 @pytest.mark.parametrize("sign_help", ["Turned 90°.", ""])
-def test_double_clicking_a_sign_opens_what_is_behind_it(
-    make_window: Callable[..., Any], sign_help: str, on_macos: bool
+def test_double_clicking_a_sign_or_a_rotation_opens_what_is_behind_it(
+    make_window: Callable[..., Any], sign_help: str, column: int, on_macos: bool
 ) -> None:
-    """A row without a sign has no details, so it gets a part like any other cell."""
+    """A row without a sign has no details, so it gets a part like any other cell.
+
+    No row has one without the check, whose rotations are correction rules then.
+    """
     window = make_window()
     _columns(window)
     window.partlist_data_model.get_sign_help = lambda _item: sign_help
     window.partlist_data_model.get_key = lambda item: f"key of {item}"
 
-    _double_click(window, JLC, on_macos=on_macos)
+    _double_click(window, column, on_macos=on_macos)
 
     assert window.show_footprint_details.called is bool(sign_help)
     assert window.select_part.called is not bool(sign_help)

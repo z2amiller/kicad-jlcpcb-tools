@@ -3183,8 +3183,9 @@ class JLCPCBTools(wx.Frame):
     def OnRowActivated(self, event: Any) -> None:
         """Assign a part to a double-clicked row, unless a cell has its own answer.
 
-        The checkboxes take the click themselves, and the footprint check's sign
-        opens what is behind it.
+        The checkboxes take the click themselves. The footprint check's sign and
+        the rotation it gave open what is behind them; without the check no row
+        has a sign.
         """
         columns = self.partlist_data_model.columns
         column = self._activated_column(event)
@@ -3192,9 +3193,10 @@ class JLCPCBTools(wx.Frame):
             # Windows makes the second click a click on the checkbox only when
             # nothing handles the double-click.
             event.Skip()
-        elif column == columns["JLC_COL"] and self.partlist_data_model.get_sign_help(
-            event.GetItem()
-        ):
+        elif column in (
+            columns["JLC_COL"],
+            columns["ROT_COL"],
+        ) and self.partlist_data_model.get_sign_help(event.GetItem()):
             self.show_footprint_details(
                 self.partlist_data_model.get_key(event.GetItem())
             )
