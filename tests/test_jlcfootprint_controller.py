@@ -191,13 +191,13 @@ def test_an_override_turns_every_part_that_shares_the_verdict(session):
     q1, q2 = sot23("Q1"), sot23("Q2", is_bottom=True)
     renamed = replace(sot23("Q3"), footprint_name="Mine:SOT-23")
     other = replace(sot23("Q4"), pads=sot23("Q4").pads[::-1][:2])
-    parts = [q1, q2, renamed, other, q1]
+    parts = [q1, q2, renamed, other]
     session.check.refresh(parts)
     session.check.worker.run_pending()
     before = [session.check.checked(part) for part in parts]
 
     session.check.set_override(q2, 90, "seen")
-    assert session.check.sharing(q1) == ("Q1", "Q2", "Q3")
+    assert session.check.sharing(q1) == (q1, q2, renamed)
     after = [session.check.checked(part) for part in parts]
     assert [each.text for each in after[:3]] == ["90° set"] * 3
     assert after[0].verdict.override_note == "seen"

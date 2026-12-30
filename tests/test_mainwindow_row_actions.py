@@ -167,13 +167,14 @@ def test_double_clicking_a_sign_opens_what_is_behind_it(
     window = make_window()
     _columns(window)
     window.partlist_data_model.get_sign_help = lambda _item: sign_help
+    window.partlist_data_model.get_key = lambda item: f"key of {item}"
 
     _double_click(window, JLC, on_macos=on_macos)
 
     assert window.show_footprint_details.called is bool(sign_help)
     assert window.select_part.called is not bool(sign_help)
     if sign_help:
-        window.show_footprint_details.assert_called_once_with("R1")
+        window.show_footprint_details.assert_called_once_with("key of R1")
 
 
 @pytest.mark.parametrize(

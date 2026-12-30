@@ -95,12 +95,15 @@ def open_window(
         window = layout_support._open_main(monkeypatch, {})
         parts = [
             {
+                "key": reference,
                 "reference": reference,
                 "value": "10k",
                 "footprint": "R_0603",
                 "lcsc": "",
                 "exclude_from_bom": bom,
                 "exclude_from_pos": pos,
+                "is_dnp": False,
+                "side": "top",
             }
             for reference, bom, pos in (
                 ("R1", 0, 0),

@@ -94,8 +94,8 @@ def test_each_edit_is_read_back_once_before_its_rows_are_published(
     window = make_window(part_preferences={("R_0603", "10k"): "C200"})
     backend = _counted(window)
     published = []
-    window.partlist_data_model.set_lcsc.side_effect = lambda ref, lcsc, *_: (
-        published.append((lcsc, window.store.get_part(ref)["lcsc"]))
+    window.partlist_data_model.set_lcsc.side_effect = lambda _key, lcsc, *_: (
+        published.append((lcsc, window.store.get_part("R1")["lcsc"]))
     )
 
     act(action, window, mainwindow, monkeypatch, "C200")
@@ -575,14 +575,10 @@ def test_rows_show_each_parts_side_and_dnp_from_the_board_read(
     }
 
 
-def test_rows_of_a_repeated_reference_show_the_first_footprints_side_and_dnp(
+def test_rows_of_a_repeated_reference_each_show_their_own_side_and_dnp(
     make_window: Callable[..., Any], mainwindow: Any
 ) -> None:
-    """Each row with a repeated reference takes DNP and side from the first match.
-
-    KiCad's lookup by reference finds the first footprint in board order; the
-    rows keep their own assignment and exclusions.
-    """
+    """A DNP logo on the back doesn't mark the part that shares its reference."""
     first = Footprint("R1", lcsc="C1")
     second = Footprint("R1", lcsc="C2", dnp=True, bom=True)
     second.flipped = True
@@ -600,7 +596,7 @@ def test_rows_of_a_repeated_reference_show_the_first_footprints_side_and_dnp(
         for row in _listed_rows(window)
     ] == [
         ("R1", "C1", False, 0, "0"),
-        ("R1", "C2", True, 0, "0"),
+        ("R1", "C2", True, 1, "2"),
         ("R2", "C100", False, 0, "0"),
     ]
 

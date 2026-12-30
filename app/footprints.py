@@ -23,7 +23,7 @@ import logging
 import os
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
-from ..board_parts import find_component, is_listed, is_placed, part_facts
+from ..board_parts import is_listed, is_placed, part_facts
 from ..correction_data import AnyCorrection, match_correction
 from ..jlcfootprint.cache import FILENAME, Cache, clear_file
 from ..jlcfootprint.controller import CheckedPart, FootprintCheck, Waiting, reason
@@ -63,8 +63,7 @@ class Footprints:
         self.check: Optional[FootprintCheck] = None
         self.problem = ""  # why the check can't run, "" while nothing stops it
         self._files: tuple[str, str] = ("", "")
-        # The part each reference finds: its first footprint, as the list shows it.
-        self._rows: dict[str, BoardPart] = {}
+        self._listed: dict[str, BoardPart] = {}  # the list's parts, by their keys
         self._placed: list[BoardPart] = []
         self._lcscs: tuple[str, ...] = ()  # the part numbers on the board, each once
 
@@ -102,14 +101,14 @@ class Footprints:
                 logger.debug("jlcfootprint: what stopped the check", exc_info=error)
         if before not in ((None, ""), (self.check, self.problem)):
             # The view can have read the board for a few of its rows only.
-            self.session.notifier.footprints_checked(tuple(self._rows))
+            self.session.notifier.footprints_checked(tuple(self._listed))
         return True
 
-    def text(self, reference: str) -> Optional[str]:
-        """Return the turn of a listed part for its row, None where its rule decides."""
+    def text(self, key: str) -> Optional[str]:
+        """Return the turn of a listed footprint for its row, None where its rule decides."""
         if self.problem:
             return "Unresolved"
-        part = self._rows.get(reference)
+        part = self._listed.get(key)
         if self.check is None or part is None:
             return None
         return self.check.checked(part).text
@@ -126,7 +125,7 @@ class Footprints:
         """
         if self.problem and part["lcsc"]:
             return NO_DATA._replace(help=self._cannot_run())
-        found = self._rows.get(part["reference"])
+        found = self._listed.get(part["key"])
         if self.check is None or found is None:
             return BLANK
         checked = self.check.checked(found)
@@ -137,16 +136,17 @@ class Footprints:
         )
 
     def detail(
-        self, reference: str, corrections: Optional[Sequence[AnyCorrection]]
+        self, key: str, corrections: Optional[Sequence[AnyCorrection]]
     ) -> Optional[PartDetail]:
         """Return all that is known of a listed part, None for one not checked.
 
         ``corrections`` are as for ``sign``.
         """
-        found = self._rows.get(reference)
+        found = self._listed.get(key)
         if self.check is None or found is None or not found.lcsc:
             return None
-        component = find_component(self.session.board, reference)
+        components = self.session.board.components
+        component = next((each for each in components if each.key == key), None)
         if component is None:
             return None
         checked = self.check.checked(found)
@@ -219,9 +219,7 @@ class Footprints:
             if is_listed(component.reference)
         ]
         parts = {component.key: board_part(component) for component in listed}
-        self._rows = {}
-        for part in parts.values():
-            self._rows.setdefault(part.reference, part)
+        self._listed = parts
         self._placed = [
             parts[component.key] for component in listed if is_placed(component)
         ]
@@ -251,41 +249,43 @@ class Footprints:
     # What the user decides
 
     def set_override(
-        self, reference: str, rotation: Optional[int], note: str = ""
+        self, key: str, rotation: Optional[int], note: str = ""
     ) -> Outcome:
         """Turn a listed part as the user says, whatever its footprint; None undoes it.
 
         It holds for every part with the number on the same pads, and is kept in
         the project.
         """
-        part = self._rows.get(reference)
+        part = self._listed.get(key)
         try:
             self.session.check_board()
             if self.check is None or part is None or not part.lcsc:
-                raise RuntimeError(f"the footprint check does not cover {reference}")
+                raise RuntimeError("the footprint check does not cover it")
             self.check.set_override(part, rotation, note)
         except Exception as error:
+            name = "the part" if part is None else part.reference
             self.session.report(
-                error, f"Unable to set the rotation of {reference}: {reason(error)}"
+                error, f"Unable to set the rotation of {name}: {reason(error)}"
             )
             return Outcome(False)
-        references = self.check.sharing(part)
-        self.session.notifier.footprints_checked(references)
+        turned = self.check.sharing(part)
+        self.session.notifier.footprints_checked(tuple(each.key for each in turned))
+        names = tuple(dict.fromkeys(each.reference for each in turned))
         done = (
             "the rotation you set is removed"
             if rotation is None
             else f"turned {rotation}° from now on, as you set it"
         )
         return Outcome(
-            messages=(Message.info(f"{part.lcsc} on {some_of(references)}: {done}."),)
+            messages=(Message.info(f"{part.lcsc} on {some_of(names)}: {done}."),)
         )
 
-    def refetch(self, references: Sequence[str]) -> Outcome:
-        """Fetch JLC's footprints of these listed parts again."""
+    def refetch(self, keys: Sequence[str]) -> Outcome:
+        """Fetch JLC's footprints of the listed parts with these keys again."""
 
         def fetch(board: BoardSnapshot) -> str:
             self._follow(board, retry=True)
-            parts = [self._rows[name] for name in references if name in self._rows]
+            parts = [self._listed[key] for key in keys if key in self._listed]
             self.check.fetch_again(
                 dict.fromkeys(part.lcsc for part in parts if part.lcsc)
             )
@@ -350,7 +350,7 @@ class Footprints:
             outcome = Outcome(False, messages=(Message.warning(self._cannot_run()),))
         else:
             outcome = Outcome(messages=(Message.info(text),) if text else ())
-        self.session.notifier.footprints_checked(tuple(self._rows))
+        self.session.notifier.footprints_checked(tuple(self._listed))
         return outcome
 
     # Generate
@@ -362,7 +362,7 @@ class Footprints:
         RuntimeError when the check can't run.
         """
         self._require(self.session.read_board(), retry=True)
-        self.session.notifier.footprints_checked(tuple(self._rows))
+        self.session.notifier.footprints_checked(tuple(self._listed))
 
     def waiting(self) -> Waiting:
         """Return which parts the CPL places still wait for JLC's footprint.
@@ -393,5 +393,5 @@ class Footprints:
             return self._follow(board, retry=retry)
         except Exception as error:
             self._fail(error)
-            self.session.notifier.footprints_checked(tuple(self._rows))
+            self.session.notifier.footprints_checked(tuple(self._listed))
             raise RuntimeError(self._cannot_run()) from error

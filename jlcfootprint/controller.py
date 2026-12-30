@@ -122,9 +122,10 @@ def _targets(parts: Iterable[BoardPart]) -> dict[Target, BoardPart]:
 class FootprintCheck:
     """Judge one open board's parts against JLC's footprints, fetching what is missing.
 
-    ``on_change`` is called with the references whose data arrived or whose fetch
-    failed.  It runs on the worker's thread with the check's lock held, so it must
-    only hand them over; it is never called once :meth:`stop` has returned.
+    ``on_change`` is called with the keys of the footprints whose data arrived or
+    whose fetch failed.  It runs on the worker's thread with the check's lock
+    held, so it must only hand them over; it is never called once :meth:`stop`
+    has returned.
     Checks that follow one another in a session share ``buckets``, which keeps the
     pace of the requests across them.
     """
@@ -346,15 +347,11 @@ class FootprintCheck:
                         override_note=None if rotation is None else note or None,
                     )
 
-    def sharing(self, part: BoardPart) -> tuple[str, ...]:
-        """Return the references an override of this part turns, each once."""
+    def sharing(self, part: BoardPart) -> tuple[BoardPart, ...]:
+        """Return the board's parts that an override of this part turns."""
         key = (part.lcsc, part.footprint_hash)
         return tuple(
-            dict.fromkeys(
-                other.reference
-                for other in self.parts
-                if (other.lcsc, other.footprint_hash) == key
-            )
+            other for other in self.parts if (other.lcsc, other.footprint_hash) == key
         )
 
     # ------------------------------------------------------------------
@@ -491,9 +488,7 @@ class FootprintCheck:
         settled = set(lcscs)
         if not settled:
             return
-        self.on_change(
-            tuple(part.reference for part in self.parts if part.lcsc in settled)
-        )
+        self.on_change(tuple(part.key for part in self.parts if part.lcsc in settled))
         if not self.waiting:
             logger.info("JLC footprint check: no part waits for EasyEDA any more")
 

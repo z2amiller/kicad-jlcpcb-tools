@@ -50,10 +50,11 @@ def test_the_rows_follow_the_answers(checking: SimpleNamespace) -> None:
 
 
 def _sign(
-    checking: SimpleNamespace, session: Any, reference: str, corrections: Any = ()
+    checking: SimpleNamespace, session: Any, key: str, corrections: Any = ()
 ) -> tuple[str, str]:
     """Return the glyph and the hover text of a listed part under these rules."""
-    component = session.read_board().by_reference(reference)[0]
+    components = session.read_board().components
+    component = next(each for each in components if each.key == key)
     part = checking.app.load("board_parts").part_facts(component)
     sign = session.footprints.sign(part, corrections)
     return sign.glyph, sign.help
@@ -116,7 +117,7 @@ def test_the_details_of_a_part_are_of_the_board_and_the_rules_given(
     detail = footprints.detail("Q1", (rule,))
     assert (detail.part.reference, detail.turn) == ("Q1", 180)
     assert detail.is_aligned
-    assert detail.sharing == ("Q1", "Q2")
+    assert [each.reference for each in detail.sharing] == ["Q1", "Q2"]
     assert len(detail.comparison.pads) == 3
     assert detail.comparison.fetched_at == int(checking.clock())
     # EasyEDA does not know this one, so its rule places it.
@@ -175,6 +176,20 @@ def test_a_part_gone_from_the_board_has_no_details(checking: SimpleNamespace) ->
     assert session.footprints.detail("Q1", ()) is None
 
 
+def test_the_details_are_of_the_footprint_and_not_of_its_reference(
+    checking: SimpleNamespace,
+) -> None:
+    """Another can have the same reference, and lie at another angle."""
+    first = checking.part(sot23("Q1"), uuid="first")
+    other = replace(checking.part(sot23("Q1"), uuid="other"), orientation_deg=90.0)
+    session = checking.session(first, other)
+    _refresh(session)
+    checking.answer()
+    shown = [session.footprints.detail(key, ()) for key in ("first", "other")]
+    assert [detail.part.key for detail in shown] == ["first", "other"]
+    assert [detail.kicad_angle for detail in shown] == [0, 90]
+
+
 def test_the_details_say_whether_the_cpl_has_the_part(
     checking: SimpleNamespace,
 ) -> None:
@@ -222,14 +237,29 @@ def test_a_check_that_cannot_run_says_so_on_every_part_it_would_cover(
     assert _sign(checking, session, "Q2") == ("", "")
 
 
-def test_a_reference_shows_its_first_footprint(checking: SimpleNamespace) -> None:
-    """The row of a repeated reference is its first footprint's in every column."""
-    session = checking.session(
-        checking.part(sot23("Q1")), checking.part(led("Q1"), uuid="other")
+def test_footprints_that_share_a_reference_have_a_turn_each(
+    checking: SimpleNamespace,
+) -> None:
+    """The CPL places each copy by its own pads, so the list tells them apart too."""
+    parts = (checking.part(led("D1"), uuid=key) for key in ("one", "other"))
+    one, other = parts
+    cathode, anode = other.pads
+    other = replace(
+        other,
+        pads=(
+            replace(cathode, pin_function="A"),
+            replace(anode, pin_function="K"),
+        ),
     )
+    session = checking.session(one, other)
     _refresh(session)
     checking.answer()
-    assert session.footprints.text("Q1") == "180°"
+    assert session.notices.checked == [("one", "other")]
+    text = session.footprints.text
+    # JLC's pad 1 is the anode, which the first copy's sign warns of.
+    assert (text("one"), text("other"), text("D1")) == ("0° !", "180°", None)
+    glyphs = [_sign(checking, session, key)[0] for key in ("one", "other")]
+    assert glyphs == ["!", "✓"]
 
 
 def test_a_footprint_the_list_leaves_out_is_not_checked(
@@ -432,19 +462,34 @@ def test_an_override_is_not_set_on_another_board(
     assert session.footprints.text("Q1") == "180°"
 
 
-@pytest.mark.parametrize("reference", ["Q2", "gone"])
+def test_an_override_goes_by_the_footprint_and_not_by_its_reference(
+    checking: SimpleNamespace,
+) -> None:
+    """Copies of a panel share it; another footprint that has the reference does not."""
+    copies = [checking.part(sot23("Q1"), uuid=key) for key in ("one", "two")]
+    session = checking.session(*copies, checking.part(led("Q1"), uuid="led"))
+    _refresh(session)
+    checking.answer()
+    session.notices.checked.clear()
+    outcome = session.footprints.set_override("two", 90)
+    assert session.notices.checked == [("one", "two")]
+    assert outcome.messages[0].text.startswith("C2132 on Q1: turned 90°")
+    text = session.footprints.text
+    assert (text("one"), text("two"), text("led")) == ("90° set", "90° set", "0° !")
+
+
+@pytest.mark.parametrize(("key", "name"), [("Q2", "Q2"), ("gone", "the part")])
 def test_a_part_the_check_does_not_cover_takes_no_override(
-    checking: SimpleNamespace, reference: str
+    checking: SimpleNamespace, key: str, name: str
 ) -> None:
     """Without an LCSC number there is nothing to keep it under; the user is told."""
     session = checking.session(
         checking.part(sot23("Q1")), checking.part(sot23("Q2", lcsc=""))
     )
     _refresh(session)
-    assert not session.footprints.set_override(reference, 90).ok
+    assert not session.footprints.set_override(key, 90).ok
     assert session.notices.texts == [
-        f"Unable to set the rotation of {reference}: "
-        f"the footprint check does not cover {reference}"
+        f"Unable to set the rotation of {name}: the footprint check does not cover it"
     ]
     assert session.notices.checked == []
 

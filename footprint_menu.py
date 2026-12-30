@@ -26,8 +26,8 @@ def append_footprint_menu(
 ) -> None:
     """Append the actions of the footprint check to a right-click menu.
 
-    ``selected`` names the selected parts that have an LCSC number, and
-    ``show_details`` opens the details of one. ``parent`` is the window the
+    ``selected`` holds the keys of the selected parts that have an LCSC number,
+    and ``show_details`` opens the details of one. ``parent`` is the window the
     questions open over, and ``log`` takes what an action has to say.
     """
     submenu = wx.Menu()

@@ -58,11 +58,9 @@ from .bom_estimation.assembly_mode import (
 )
 from .bom_estimation.help_text import show_bom_estimator_help
 from .board_parts import (
-    find_component,
     find_components,
     part_facts,
     repeated_field_names,
-    with_current_flags,
 )
 from .bom_widget import BomEstimatorController, BomEstimatorWidget
 from .core.plugin_version import plugin_version
@@ -149,6 +147,7 @@ from .library import CorrectionState, Library, LibraryState
 from .partdetails import PartDetailsDialog
 from .part_preferences import PartPreferencesDialog
 from .partselector import PartSelectorDialog
+from .repeated_references import ReferencesDiffer
 from .schematic_safety import (
     SchematicLockedError,
     authenticated_project_name,
@@ -1044,11 +1043,11 @@ class JLCPCBTools(wx.Frame):
         else:
             self.logger.warning(notice.text)
 
-    def footprints_checked(self, references: tuple[str, ...]) -> None:
+    def footprints_checked(self, keys: tuple[str, ...]) -> None:
         """Show the footprint check's verdicts, which arrive on its own thread."""
-        wx.CallAfter(self._show_checked_footprints, references)
+        wx.CallAfter(self._show_checked_footprints, keys)
 
-    def _show_checked_footprints(self, references: Iterable[str]) -> None:
+    def _show_checked_footprints(self, keys: Iterable[str]) -> None:
         """Show what the CPL does with parts whose JLC footprint has arrived."""
         # The window can have closed since, or lost its board and with it the check.
         # A check that failed is gone too, and that shows in every row.
@@ -1058,31 +1057,30 @@ class JLCPCBTools(wx.Frame):
         if not (footprints.running or footprints.problem):
             return
         cells = self._correction_cells(self.library.read_correction_data().corrections)
-        for reference in dict.fromkeys(references):
-            # The board as last read: asking KiCad for it here could find another
-            # one open, which locks the window, with nothing done by the user.
-            component = find_component(self.session.board, reference)
-            if component is not None:
+        # The board as last read: asking KiCad for it here could find another
+        # one open, which locks the window, with nothing done by the user.
+        wanted = set(keys)
+        for component in self.session.board.components:
+            if component.key in wanted:
                 self.partlist_data_model.set_correction(
-                    reference, *cells(part_facts(component))
+                    component.key, *cells(part_facts(component))
                 )
         if self._footprint_details is not None:
             self._footprint_details.refresh()
 
-    def show_footprint_details(self, reference: str) -> None:
+    def show_footprint_details(self, key: str) -> None:
         """Show how a listed part lies on JLC's footprint, until the user closes it."""
         footprints = self.session.footprints
 
         def read() -> Optional[PartDetail]:
             corrections = self.library.read_correction_data().corrections
-            return footprints.detail(reference, corrections)
+            return footprints.detail(key, corrections)
 
         detail = read()
         if detail is None:
             self.logger.warning(
-                "There are no details of %s to show: rest the mouse on its sign to "
-                "read why.",
-                reference,
+                "There are no details of that part to show: rest the mouse on its "
+                "sign to read why."
             )
             return
         with FootprintDetailsDialog(
@@ -2250,7 +2248,7 @@ class JLCPCBTools(wx.Frame):
                 self._set_project_storage_error(error)
                 return []
             self.partlist_data_model.set_lcsc(
-                update.reference,
+                update.key,
                 update.lcsc,
                 update.part_type,
                 update.stock,
@@ -2418,10 +2416,8 @@ class JLCPCBTools(wx.Frame):
             model.set_stock_concern_refs(set())
             return
         try:
-            board = self._read_board()
-            parts = with_current_flags(self.store.rows(board), board)
             refs = stock_concern_references(
-                parts,
+                self.store.rows(self._read_board()),
                 lambda lcsc: self._catalog_get_part_details(lcsc).get("stock"),
                 board_count=getattr(self, "bom_estimator_board_count", 5),
             )
@@ -2553,12 +2549,13 @@ class JLCPCBTools(wx.Frame):
         references = list(references)
         if not references:
             return
-        cells = self._current_correction_cells(self.session.held_board())
+        board = self.session.held_board()
+        cells = self._current_correction_cells(board)
         for reference in references:
-            part = self.store.get_part(reference)
-            if not part:
-                continue
-            self.partlist_data_model.set_correction(reference, *cells(part))
+            for component in board.by_reference(reference):
+                self.partlist_data_model.set_correction(
+                    component.key, *cells(part_facts(component))
+                )
 
     def _current_correction_cells(
         self, board: BoardSnapshot
@@ -2586,7 +2583,7 @@ class JLCPCBTools(wx.Frame):
         footprints = self.session.footprints
 
         def cells(part: dict[str, Any]) -> tuple[str, Sign]:
-            text = footprints.text(part["reference"])
+            text = footprints.text(part["key"])
             if text is None:
                 text = (
                     "Unresolved"
@@ -2667,10 +2664,6 @@ class JLCPCBTools(wx.Frame):
         entries = []
         signs = {}
         for part in parts:
-            # Each row comes from this read, so its reference finds a footprint:
-            # the first with that reference, whose DNP and side the row shows.
-            fp = find_component(board, part["reference"])
-            is_dnp = fp.default.dnp
             # Warm all live assignments before view filters, for every stock consumer.
             details = self._catalog_get_part_details(part["lcsc"], refresh_rows=False)
             # don't show the part if hide BOM is set
@@ -2681,7 +2674,7 @@ class JLCPCBTools(wx.Frame):
                 continue
             enrichment_status = self._get_enrichment_status_label(part)
             correction, sign = correction_cells(part)
-            signs.setdefault(part["reference"], sign)
+            signs[part["key"]] = sign
             row = [
                 part["reference"],
                 part["value"],
@@ -2691,11 +2684,11 @@ class JLCPCBTools(wx.Frame):
                 details.get("stock", ""),  # stock
                 part["exclude_from_bom"],
                 part["exclude_from_pos"],
-                int(is_dnp),
+                int(part["is_dnp"]),
                 correction,
                 # The model shows layer "0" as TOP and any other as BOT. B.Cu
                 # is 2 from KiCad 9 on (31 before), but only the zero matters.
-                "0" if fp.side == "top" else "2",
+                "0" if part["side"] == "top" else "2",
                 params_for_part(details),
                 enrichment_status,
                 "",  # bom price label
@@ -3203,7 +3196,7 @@ class JLCPCBTools(wx.Frame):
             event.GetItem()
         ):
             self.show_footprint_details(
-                self.partlist_data_model.get_reference(event.GetItem())
+                self.partlist_data_model.get_key(event.GetItem())
             )
         else:
             self.select_part()
@@ -3427,6 +3420,15 @@ class JLCPCBTools(wx.Frame):
             if self._run_generation(run, controller):
                 self.progress("Fabrication data generation complete")
                 self.reset_gauge()
+        except ReferencesDiffer as error:
+            # The user fixes this on the board, so it is no failure to trace.
+            self.logger.warning("Fabrication generation stopped: %s", error)
+            self.progress("Stopped: footprints that share a reference don't match")
+            wx.MessageBox(
+                error.short_text(),
+                "Footprints share a reference",
+                wx.OK | wx.ICON_WARNING | wx.CENTER,
+            )
         except Exception as exc:
             self.logger.exception(
                 "Fabrication data generation failed during %s", run.steps.current
@@ -4340,10 +4342,10 @@ class JLCPCBTools(wx.Frame):
         right_click_menu.Destroy()  # destroy to avoid memory leak
 
     def _selected_with_lcsc(self) -> list[str]:
-        """Return the selected parts that have an LCSC number, by reference."""
+        """Return the keys of the selected parts that have an LCSC number."""
         model = self.partlist_data_model
         return [
-            model.get_reference(item)
+            model.get_key(item)
             for item in self.footprint_list.GetSelections()
             if model.get_lcsc(item)
         ]

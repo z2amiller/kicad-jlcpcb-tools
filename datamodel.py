@@ -142,7 +142,10 @@ class PartListDataModel(_StockDataModel):
         self._assembly_metadata: dict[str, _AssemblyMetadata] = {}
         self._order_notes: dict[str, tuple[str, str]] = {}
         self.stock_concern_refs: set[str] = set()
-        self._signs: dict[str, Sign] = {}
+        self._rows_by_key: dict[object, list[Any]] = {}
+        # The key of each row's footprint, by the row's identity, as a list has no hash.
+        self._keys: dict[int, object] = {}
+        self._signs: dict[object, Sign] = {}
 
         self.populate_icons = [
             loadIconScaled(
@@ -268,7 +271,7 @@ class PartListDataModel(_StockDataModel):
 
     def _sign(self, row: list[Any]) -> Sign:
         """Return what the footprint check says of a row's part."""
-        return self._signs.get(row[self.columns["REF_COL"]], BLANK) if row else BLANK
+        return self._signs.get(self._keys.get(id(row)), BLANK)
 
     def get_sign_help(self, item: Any) -> str:
         """Explain a row's JLC sign, "" for a row without one."""
@@ -479,8 +482,8 @@ class PartListDataModel(_StockDataModel):
     ) -> None:
         """Replace every row, with its store part and pending flag, in one reset.
 
-        ``signs`` holds the footprint check's signs by reference, for the rows
-        that have one.
+        ``signs`` holds the footprint check's signs by the footprints' keys, for
+        the rows that have one.
 
         wxOSX reloads and re-sorts the whole list on every ItemAdded, which
         makes a row-by-row fill quadratic; one Cleared() reloads it once.
@@ -505,7 +508,7 @@ class PartListDataModel(_StockDataModel):
         for data, part, pending in entries:
             row = self._prepare_entry(data)
             self.data.append(row)
-            self._store_assembly_metadata(row, part, pending=pending)
+            self._store_part(row, part, pending=pending)
         self.Cleared()
 
     def _rewrite_rows(
@@ -531,7 +534,7 @@ class PartListDataModel(_StockDataModel):
             self.data, entries, before
         ):
             row[:] = self._prepare_entry(data)
-            self._store_assembly_metadata(row, part, pending=pending)
+            self._store_part(row, part, pending=pending)
             if (
                 row != cells
                 or self._assembly_metadata_for_row(row) != metadata
@@ -542,9 +545,19 @@ class PartListDataModel(_StockDataModel):
         for row in changed:
             self.ItemChanged(self.ObjectToItem(row))
 
+    def _store_part(
+        self, row: list[Any], part: Mapping[str, object], *, pending: bool
+    ) -> None:
+        """Remember which footprint a row shows, and the metadata of its part."""
+        self._rows_by_key[part["key"]] = row
+        self._keys[id(row)] = part["key"]
+        self._store_assembly_metadata(row, part, pending=pending)
+
     def _reset_row_state(self) -> set[str]:
-        """Forget every row's metadata and marks, returning the marked references."""
+        """Forget every row's key, metadata and marks, returning the marked references."""
         marked = self.standard_only_refs | self.stock_concern_refs
+        self._rows_by_key.clear()
+        self._keys.clear()
         self.standard_only_refs.clear()
         self._assembly_metadata.clear()
         self._order_notes.clear()
@@ -558,6 +571,10 @@ class PartListDataModel(_StockDataModel):
     def get_all(self):
         """Get tall items."""
         return self.data
+
+    def get_key(self, item: Any) -> str:
+        """Return the key of an item's footprint, which no other row has."""
+        return str(self._keys.get(id(self.ItemToObject(item)), ""))
 
     def get_reference(self, item):
         """Get the reference of an item."""
@@ -585,12 +602,12 @@ class PartListDataModel(_StockDataModel):
         return alike
 
     def set_lcsc(
-        self, ref: str, lcsc: str, type: str, stock: object, params: str
+        self, key: str, lcsc: str, type: str, stock: object, params: str
     ) -> None:
-        """Set an lcsc number, type and stock for given reference."""
-        if (index := self.find_index(ref)) is None:
+        """Set the LCSC number, type and stock in the row of the footprint with this key."""
+        if (item := self._rows_by_key.get(key)) is None:
             return
-        item = self.data[index]
+        ref = str(item[self.columns["REF_COL"]] or "")
         item[self.columns["LCSC_COL"]] = lcsc
         item[self.columns["TYPE_COL"]] = type
         item[self.columns["STOCK_COL"]] = stock
@@ -627,15 +644,18 @@ class PartListDataModel(_StockDataModel):
             )
             self.ItemChanged(self.ObjectToItem(row))
 
-    def set_correction(self, ref: str, correction: str, sign: Sign = BLANK) -> None:
-        """Show the correction now selected for the given reference, and its JLC sign."""
-        if (index := self.find_index(ref)) is None:
+    def set_correction(self, key: str, correction: str, sign: Sign = BLANK) -> None:
+        """Show what now turns the footprint with this key, and its sign, in its own row only.
+
+        Footprints that share a reference each have a row, and JLC's data can
+        turn them differently.
+        """
+        if (row := self._rows_by_key.get(key)) is None:
             return
-        item = self.data[index]
-        item[self.columns["ROT_COL"]] = correction
-        self._signs[ref] = sign
+        row[self.columns["ROT_COL"]] = correction
+        self._signs[key] = sign
         # As for Std, Cocoa could take the JLC column's index for a displayed one.
-        self.ItemChanged(self.ObjectToItem(item))
+        self.ItemChanged(self.ObjectToItem(row))
 
     def set_bom_price(self, ref, price_label):
         """Set BOM price text for a given part reference."""

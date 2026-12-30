@@ -313,16 +313,16 @@ class FootprintDetailsDialog(wx.Dialog):
 
     def _turn(self, turn: Optional[int], note: str = "") -> None:
         """Set the user's own turn, or clear it. The fields then show the part again."""
-        if self._act(lambda name: self.footprints.set_override(name, turn, note)):
+        if self._act(lambda key: self.footprints.set_override(key, turn, note)):
             self._typed.clear()
 
     def _refetch(self, _event: Any) -> None:
         """Fetch JLC's footprint of the part once more."""
-        self._act(lambda name: self.footprints.refetch([name]))
+        self._act(lambda key: self.footprints.refetch([key]))
 
     def _act(self, action: Callable[[str], Outcome]) -> bool:
         """Do something with the part; return whether it worked. The window shows the rest."""
-        outcome = action(self.detail.part.reference)
+        outcome = action(self.detail.part.key)
         self._log(outcome.messages)
         # The dialog can cover the log.
         self._failure = (

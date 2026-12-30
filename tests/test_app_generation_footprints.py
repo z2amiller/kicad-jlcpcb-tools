@@ -241,6 +241,38 @@ def test_pads_that_change_after_the_check_stop_the_run(
         assert _cpl(generating) == {"D1": "0.0"}
 
 
+@pytest.mark.parametrize("traded", ["pads", "side"])
+def test_copies_that_trade_what_turns_them_stop_the_run(
+    generating: SimpleNamespace, traded: str
+) -> None:
+    """Two D1s lie on opposite sides at one place, and the board has the same of each after."""
+    front = generating.part(led("D1"), uuid="front")
+    cathode, anode = front.pads
+    turned = (replace(cathode, pin_function="A"), replace(anode, pin_function="K"))
+    back = replace(generating.part(led("D1"), uuid="back"), side="bottom", pads=turned)
+    session = generating.board(front, back)
+    run = generating.open(session)
+    run.gather_footprints()
+    generating.answer()
+    run.begin(())
+    placed = [(row[6], row[5]) for row in run._output.cpl_rows]
+    run.check()
+    run.check_drc()
+    session.backend.components = (
+        replace(front, **{traded: getattr(back, traded)}),
+        replace(back, **{traded: getattr(front, traded)}),
+    )
+    with pytest.raises(RuntimeError, match="changed during generation"):
+        _finish(run, generate_anyway=True)
+    run.end()
+
+    run = generating.open(session)
+    run.gather_footprints()
+    run.begin(())
+    assert sorted((row[6], row[5]) for row in run._output.cpl_rows) != sorted(placed)
+    run.end()
+
+
 def test_a_part_added_during_the_wait_is_not_placed_unjudged(
     generating: SimpleNamespace,
 ) -> None:
@@ -312,6 +344,37 @@ def test_a_connector_numbered_in_its_own_way_goes_by_its_pin_functions(
     assert [row[5] for row in run._output.cpl_rows] == [angle]
     run.check()
     assert [finding.title for finding in run.check_drc()] == titles
+    run.end()
+
+
+@pytest.mark.parametrize("numbers", [("1", "2"), ("01", "02")])
+@pytest.mark.parametrize("suffixed", [True, False])
+def test_functions_against_the_numbers_leave_a_connector_to_its_rule(
+    generating: SimpleNamespace, numbers: tuple[str, str], suffixed: bool
+) -> None:
+    """KiCad's 01/GND_01 says what 1/GND_1 says: GND is on pad 1, where JLC has VIN."""
+    record = replace(recorded("C2286"), package_name="CONN-SMD_2P")
+    record.symbol_pins = [SymbolPin("1", "VIN"), SymbolPin("2", "GND")]
+    record.symbol_shapes = record.footprint_shapes = []
+    generating.client.records["C2286"] = record
+    drawn = two_pads("J1", "C2286", "My:Conn_2P", 0.7875, (0.875, 0.95))
+    pads = tuple(
+        pad._replace(
+            number=number, pin_function=f"{name}_{number}" if suffixed else name
+        )
+        for pad, number, name in zip(drawn.pads, numbers, ("GND", "VIN"))
+    )
+    session = generating.board(generating.part(replace(drawn, pads=pads)))
+    run = generating.open(session)
+    run.gather_footprints()
+    generating.answer()
+    run.begin((generating.rule("C2286", 0, (0, 0)),))
+    assert [row[5] for row in run._output.cpl_rows] == [0]
+    run.check()
+    assert [finding.title for finding in run.check_drc()] == [
+        "J1: the check could not tell its rotation; your correction rule for the "
+        "part number left it as it is"
+    ]
     run.end()
 
 

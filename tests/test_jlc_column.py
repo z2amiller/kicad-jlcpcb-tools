@@ -27,7 +27,8 @@ def listed() -> Iterator[SimpleNamespace]:
 
         def entries(*names: str) -> list[tuple[list, dict, bool]]:
             return [
-                (board_row(name, "1"), {}, False) for name in names or [*shown, "R5"]
+                (board_row(name, "1"), {"key": name}, False)
+                for name in names or [*shown, "R5"]
             ]
 
         model.ReplaceAll(entries(), shown)
@@ -150,3 +151,23 @@ def test_a_refill_without_signs_leaves_none(listed: SimpleNamespace) -> None:
     model.ReplaceAll(listed.entries(), listed.shown)
     model.ReplaceAll(listed.entries("R1", "R2"))
     assert _glyphs(listed) == [""] * 2
+
+
+def test_rows_that_share_a_reference_have_a_sign_each(listed: SimpleNamespace) -> None:
+    """JLC's footprint can fit one of them only, and a refill can swap them."""
+    model = listed.model
+
+    def entries(*keys: str) -> list[tuple[list, dict, bool]]:
+        return [(board_row("R1", "1"), {"key": key}, False) for key in keys]
+
+    shown = {"one": signs.WAITING, "other": signs.WRONG}
+    model.ReplaceAll(entries("one", "other"), shown)
+    assert _glyphs(listed) == ["◷", "✗"]
+    model.set_correction("one", "0°", signs.GOOD)
+    assert _glyphs(listed) == ["✓", "✗"]
+
+    model.notifications.clear()
+    model.ReplaceAll(entries("other", "one"), {**shown, "one": signs.GOOD})
+    assert _glyphs(listed) == ["✗", "✓"]
+    assert model.notifications == [("changed", (row,)) for row in model.data]
+    assert [model.get_key(row) for row in model.data] == ["other", "one"]

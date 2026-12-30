@@ -6,7 +6,6 @@ down; the file's are millimetres from the drill and place file origin, its Y
 pointing up.
 """
 
-from collections import Counter
 import logging
 import math
 from typing import Any, Optional
@@ -43,34 +42,46 @@ def placement_angle(component: ComponentRecord) -> float:
     return component.orientation_deg
 
 
-def placement_facts(board: BoardSnapshot) -> tuple[Any, ...]:
-    """Return what every placement is worked out from, to tell two reads apart."""
+def component_placement(component: ComponentRecord) -> tuple[Any, ...]:
+    """Return what one footprint's placement is worked out from."""
     return (
-        board.aux_origin_nm,
-        sorted(
-            (
-                component.reference,
-                library_item_name(component.footprint_lib_id),
-                component.side,
-                placement_angle(component),
-                placement_centre(component),
-                component.position_nm,
-            )
-            for component in board.components
-        ),
+        component.reference,
+        library_item_name(component.footprint_lib_id),
+        component.side,
+        placement_angle(component),
+        placement_centre(component),
+        component.position_nm,
     )
 
 
-def footprint_facts(board: BoardSnapshot) -> Counter[tuple[Any, ...]]:
-    """Return what JLC's footprints are compared with, to tell two reads apart.
+def placement_facts(board: BoardSnapshot) -> tuple[Any, ...]:
+    """Return what every placement is worked out from, to tell two reads apart.
 
-    Pads can trade their pin functions or change their size without moving the
-    footprint, and the part then takes another turn to match JLC's.
+    Each comes with its footprint's key, because copies that share a reference
+    can have corrections of their own.
     """
-    return Counter(
-        (component.reference, component.pads, component.courtyard)
+    return board.aux_origin_nm, sorted(
+        (component.key, component_placement(component))
         for component in board.components
     )
+
+
+def footprint_facts(board: BoardSnapshot) -> dict[str, tuple[Any, ...]]:
+    """Return what the check turns and places each footprint by, to tell two reads apart.
+
+    Pads can trade their pin functions or change their size without moving the
+    footprint, and the part then takes another turn to match JLC's. All of it is
+    kept by the footprint's key: a panel's copies share a reference, and what
+    one of them has must not pass for the other's.
+    """
+    return {
+        component.key: (
+            component_placement(component),
+            component.pads,
+            component.courtyard,
+        )
+        for component in board.components
+    }
 
 
 def _coordinate(value: float) -> int:

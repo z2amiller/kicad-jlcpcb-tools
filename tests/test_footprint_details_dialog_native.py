@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,7 +32,7 @@ class _Footprints:
         """Return the part as the last request left it."""
         return look_closer(
             self.folder,
-            sot23("Q1"),
+            replace(sot23("Q1"), key="key of Q1"),
             recorded("C2132"),
             others=[sot23("Q2")],
             **self.options,
@@ -39,12 +40,12 @@ class _Footprints:
 
     def set_override(self, *request: Any) -> SimpleNamespace:
         self.asked.append(request)
-        _name, turn, note = (*request, "")[:3]
+        _key, turn, note = (*request, "")[:3]
         self.options = {} if turn is None else {"turn": turn, "note": note}
         return SimpleNamespace(ok=True, messages=(f"turn {turn}",))
 
-    def refetch(self, references: list[str]) -> SimpleNamespace:
-        self.asked.append(("fetch", *references))
+    def refetch(self, keys: list[str]) -> SimpleNamespace:
+        self.asked.append(("fetch", *keys))
         return SimpleNamespace(ok=False, messages=("fetch",))
 
 
@@ -121,7 +122,7 @@ def test_the_user_sets_a_turn_and_takes_it_back(opened: Callable[..., None]) -> 
         dialog.angle.SetValue("90")
         dialog.note.SetValue(" by the datasheet ")
         _press(ui, dialog.set_button)
-        assert ui.footprints.asked == [("Q1", 90, "by the datasheet")]
+        assert ui.footprints.asked == [("key of Q1", 90, "by the datasheet")]
         assert ui.log == ["turn 90"]
         dialog.refresh()
         assert (dialog.angle.GetValue(), dialog.note.GetValue()) == (
@@ -138,11 +139,11 @@ def test_the_user_sets_a_turn_and_takes_it_back(opened: Callable[..., None]) -> 
 
         _press(ui, dialog.clear_button)
         dialog.refresh()
-        assert ui.footprints.asked[1:] == [("Q1", None, "")]
+        assert ui.footprints.asked[1:] == [("key of Q1", None, "")]
         assert (dialog.angle.GetValue(), dialog.note.GetValue()) == ("180", "")
         assert not dialog.clear_button.IsEnabled()
         _press(ui, dialog.refetch_button)
-        assert ui.footprints.asked[2:] == [("fetch", "Q1")]
+        assert ui.footprints.asked[2:] == [("fetch", "key of Q1")]
         assert dialog.scope.GetLabel().startswith("That did not work")
 
     opened(check)
@@ -273,7 +274,7 @@ def test_enter_sets_the_rotation_that_was_entered(
         dialog.angle.SetValue("22.5")
         assert enter() == []
         dialog.angle.SetValue("45")
-        assert enter() == [("Q1", 45, "")]
+        assert enter() == [("key of Q1", 45, "")]
 
     opened(check)
 

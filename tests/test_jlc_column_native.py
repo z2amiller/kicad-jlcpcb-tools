@@ -93,7 +93,8 @@ def test_sorting_brings_the_parts_that_need_a_look_to_the_top(window_ui: Any) ->
         model.Resort()
         pump(ui.wx)
         assert _in_drawn_order(control, model) == ["R2", "R4", "R1", "R3"]
-        model.set_correction("R4", "180°", signs.OVERRIDE)
+        (part,) = dialog.session.board.by_reference("R4")
+        model.set_correction(part.key, "180°", signs.OVERRIDE)
         pump(ui.wx)
 
         glyphs, colours = [], []
@@ -121,9 +122,11 @@ def test_a_double_click_on_a_sign_opens_the_details(
         _turn_on(dialog)
         footprints = dialog.session.footprints
         footprints.check = SimpleNamespace(stop=lambda: None)
-        turns = [None, 90]
-        footprints.detail = lambda reference, _corrections: look_closer(
-            tmp_path, sot23(reference), recorded("C2132"), turn=turns.pop(0)
+        item = model.ObjectToItem(model.data[1])
+        assert model.get_reference(item) == "R2"
+        turns = {model.get_key(item): [None, 90]}
+        footprints.detail = lambda key, _corrections: look_closer(
+            tmp_path, sot23("R2"), recorded("C2132"), turn=turns[key].pop(0)
         )
         seen = []
 
@@ -131,14 +134,12 @@ def test_a_double_click_on_a_sign_opens_the_details(
             details = dialog._footprint_details
             try:
                 seen.append((details.GetTitle(), details.summary.GetLabel()[:13]))
-                dialog._show_checked_footprints(["R2"])
+                dialog._show_checked_footprints(list(turns))
                 seen.append(details.summary.GetLabel()[:12].rstrip())
             finally:
                 details.EndModal(wx.ID_CANCEL)
 
         wx.CallAfter(while_open)
-        item = model.ObjectToItem(model.data[1])
-        assert model.get_reference(item) == "R2"
         control.ProcessEvent(
             wx.dataview.DataViewEvent(
                 wx.dataview.wxEVT_DATAVIEW_ITEM_ACTIVATED,

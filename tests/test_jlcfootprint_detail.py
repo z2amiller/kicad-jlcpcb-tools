@@ -202,6 +202,9 @@ def test_the_scope_names_the_parts_that_turn_as_well(
         "It is kept in this project, and turns Q2, Q3 too: "
         "the same part number on the same pads."
     )
+    copies = [replace(sot23(name), key=f"{name} again") for name in ("Q2", "Q1")]
+    panel = details(part, record, others=[others[0], *copies])
+    assert "and turns Q2, the other Q1 too: " in scope(panel)
 
 
 @pytest.mark.parametrize(

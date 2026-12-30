@@ -31,7 +31,7 @@ class PartDetail:
     kicad_angle: float  # the part's angle in the CPL before anything is added
     middle: Point  # of the pads, as the CPL takes it, in the footprint's frame (mm)
     is_placed: bool  # whether the CPL has the part at all
-    sharing: tuple[str, ...]  # the references that the user's own turn covers
+    sharing: tuple[BoardPart, ...]  # the board's parts that the user's own turn covers
     rules_known: bool  # False while the correction rules can't be read
     comparison: Comparison
 
@@ -110,7 +110,12 @@ def _in_the_cpl(detail: PartDetail) -> str:
 
 def scope(detail: PartDetail) -> str:
     """Say which parts the user's own turn covers."""
-    others = [name for name in detail.sharing if name != detail.part.reference]
+    part = detail.part
+    names = dict.fromkeys(
+        other.reference for other in detail.sharing if other.key != part.key
+    )
+    # A panel's copies share the reference as well.
+    others = [f"the other {name}" if name == part.reference else name for name in names]
     if not others:
         return "It is kept in this project."
     return (

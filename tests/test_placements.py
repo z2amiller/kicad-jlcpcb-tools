@@ -224,7 +224,8 @@ def test_applied_corrections_are_logged(
     [
         ({}, (1, 2), True),
         ({"value": "Other", "fields": {"LCSC": "C1"}, "dnp": True}, (1, 2), True),
-        ({"uuid": "another", "footprint": "Other:SOT-23"}, (1, 2), True),
+        ({"footprint": "Other:SOT-23"}, (1, 2), True),
+        ({"uuid": "another"}, (1, 2), False),
         ({}, (1, 3), False),
         ({"reference": "U2"}, (1, 2), False),
         ({"footprint": "Lib:SOT-23-5"}, (1, 2), False),
@@ -279,17 +280,18 @@ def test_placement_facts_ignore_the_boards_order_and_see_a_moved_pad(
     ("changes", "same"),
     [
         ({}, True),
-        ({"uuid": "another"}, True),
+        ({"uuid": "another"}, False),
         ({"pads": {"pin_function": "K"}}, False),
         ({"pads": {"size_nm": (2 * MM, MM)}}, False),
         ({"pads": {"number": "2"}}, False),
         ({"courtyard": (((0, 0), (MM, 0), (MM, MM)),)}, False),
+        ({"side": "bottom"}, False),
     ],
 )
 def test_footprint_facts_change_with_what_the_check_compares(
     api: SimpleNamespace, changes: dict[str, Any], same: bool
 ) -> None:
-    """They hold the pads and the courtyard of each part, in any order of the parts."""
+    """They hold each footprint's placement, pads and courtyard, in any order of the parts."""
 
     def facts(**given: Any) -> Any:
         pad = api.fake.pad(**given.pop("pads", {}))
@@ -304,6 +306,36 @@ def test_footprint_facts_change_with_what_the_check_compares(
     assert (facts(**changes) == facts()) is same
 
 
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        ({"pads": {"pin_function": "K"}}, {"pads": {"pin_function": "A"}}),
+        ({"side": "top"}, {"side": "bottom"}),
+        ({"orientation_deg": 0.0}, {"orientation_deg": 180.0}),
+        ({"position_nm": (0, 0)}, {"position_nm": (MM, 0)}),
+    ],
+    ids=["functions", "sides", "angles", "anchors"],
+)
+def test_footprint_facts_tell_copies_that_traded_what_turns_them(
+    api: SimpleNamespace, one: dict[str, Any], other: dict[str, Any]
+) -> None:
+    """Each copy has a turn of its own, from its placement and its pads taken together."""
+
+    def facts(*held: dict[str, Any]) -> Any:
+        copies = [
+            api.fake.component(
+                "D1",
+                uuid=uuid,
+                **{**has, "pads": [api.fake.pad(**has.get("pads", {}))]},
+            )
+            for uuid, has in zip("ab", held)
+        ]
+        return api.placements.footprint_facts(api.fake.FakeBackend(copies).snapshot())
+
+    assert facts(one, other) == facts(one, other)
+    assert facts(one, other) != facts(other, one)
+
+
 def test_placement_facts_hold_the_anchor_too(api: SimpleNamespace) -> None:
     """A package origin is measured from the anchor, which can move under pads that stay."""
     pads = [api.fake.pad(position_nm=(2 * MM, 4 * MM))]
@@ -316,3 +348,19 @@ def test_placement_facts_hold_the_anchor_too(api: SimpleNamespace) -> None:
         for anchor in ((0, 0), (MM, 0))
     )
     assert one != other
+
+
+def test_placement_facts_tell_copies_that_traded_places(api: SimpleNamespace) -> None:
+    """Each copy can have a correction of its own, which must not end up on the other."""
+
+    def facts(*places: int) -> tuple[Any, ...]:
+        copies = [
+            api.fake.component(
+                "U1", uuid=uuid, pads=[api.fake.pad(position_nm=(place, 0))]
+            )
+            for uuid, place in zip("ab", places)
+        ]
+        return api.placements.placement_facts(api.fake.FakeBackend(copies).snapshot())
+
+    assert facts(2 * MM, 4 * MM) == facts(2 * MM, 4 * MM)
+    assert facts(2 * MM, 4 * MM) != facts(4 * MM, 2 * MM)

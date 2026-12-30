@@ -17,7 +17,7 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any, Optional
 
 from .boardfile import lcsc_assignment
-from .geometry import Pad, mirror_box, mirror_y, normal_number, rotate
+from .geometry import Pad, mirror_box, mirror_y, normal_function, normal_number, rotate
 from .verdicts import verdict_key
 
 if TYPE_CHECKING:
@@ -39,6 +39,8 @@ class BoardPart:
     value: str = ""
     # The courtyard's box in the footprint frame (mm, un-mirrored on the bottom).
     courtyard: Optional[tuple[float, float, float, float]] = None
+    # The footprint's key on the board, which tells copies of one reference apart.
+    key: str = ""
 
     @cached_property
     def footprint_hash(self) -> str:
@@ -108,7 +110,7 @@ def footprint_pads(component: ComponentRecord) -> list[Pad]:
                 width=width / NM_PER_MM,
                 height=height / NM_PER_MM,
                 rotation=(pad.orientation_deg - component.orientation_deg) % 360,
-                pin_function=pad.pin_function,
+                pin_function=normal_function(pad.pin_function, pad.number),
                 shape=pad.shape,
             )
         )
@@ -177,4 +179,5 @@ def board_part(component: ComponentRecord) -> BoardPart:
         pads=tuple(footprint_pads(component)),
         value=_value(component),
         courtyard=footprint_courtyard(component),
+        key=component.key,
     )

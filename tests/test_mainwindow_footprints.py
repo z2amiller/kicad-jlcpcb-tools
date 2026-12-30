@@ -22,9 +22,13 @@ CORRECTION = 9
 
 
 def _transistor(reference: str, lcsc: str = "C2132") -> Footprint:
-    """Return a SOT-23 on the board, which JLC draws turned by 180 degrees."""
+    """Return a SOT-23 on the board, which JLC draws turned by 180 degrees.
+
+    Its key is its reference.
+    """
     part = sot23(reference)
     footprint = Footprint(reference, footprint=part.footprint_name, lcsc=lcsc)
+    footprint.uuid = reference
     footprint.pads = [
         swig_doubles.Pad(
             pad.number,
@@ -40,9 +44,9 @@ def _transistor(reference: str, lcsc: str = "C2132") -> Footprint:
 class CheckedList:
     """A window over two transistors whose check runs on recorded answers.
 
-    ``cells`` holds the text of each row's correction cell, ``signs`` the
-    glyph of its JLC cell. What the check hands to the window's own thread
-    waits in ``handed_over``.
+    ``cells`` holds the text of each row's correction cell by its footprint's
+    key, ``signs`` the glyph of its JLC cell. What the check hands to the
+    window's own thread waits in ``handed_over``.
     """
 
     def __init__(self, mainwindow: Any, window: Any, folder: Path) -> None:
@@ -60,17 +64,19 @@ class CheckedList:
         window.get_correction = lambda _part, _corrections: "rule"
         window.partlist_data_model.ReplaceAll.side_effect = self._replace
         window.partlist_data_model.set_correction.side_effect = self._set
+        # The list's selection is given by key, which is the reference as well.
+        window.partlist_data_model.get_key.side_effect = lambda item: item
         mainwindow.wx.CallAfter = lambda *call: self.handed_over.append(call)
 
     def _replace(self, entries: Any, signs: Any) -> None:
         self.cells.clear()
         self.signs.clear()
-        for row, _part, _pending in entries:
-            self._set(row[0], row[CORRECTION], signs[row[0]])
+        for row, part, _pending in entries:
+            self._set(part["key"], row[CORRECTION], signs[part["key"]])
 
-    def _set(self, reference: str, correction: str, sign: Any) -> None:
-        self.cells[reference] = correction
-        self.signs[reference] = sign.glyph
+    def _set(self, key: str, correction: str, sign: Any) -> None:
+        self.cells[key] = correction
+        self.signs[key] = sign.glyph
 
     @property
     def title(self) -> str:
@@ -149,13 +155,40 @@ def test_the_column_shows_the_rules_until_the_check_is_on(
 def test_a_verdict_reaches_its_row_on_the_windows_own_thread(
     checked: CheckedList,
 ) -> None:
-    """The check's thread hands the reference over; the window writes the cells."""
+    """The check's thread hands the key over; the window writes the cells."""
     checked.set_enabled(True)
     checked.answer()
     assert checked.cells["Q1"] == "pending"
     checked.hand_over()
     assert checked.cells == {"Q1": "180°", "Q2": "rule"}
     assert checked.signs == {"Q1": "✓", "Q2": ""}
+
+
+def test_footprints_that_share_a_reference_show_a_turn_each(
+    checked: CheckedList,
+) -> None:
+    """None is left waiting, and the arrival, a new number and a new list agree."""
+    window = checked.window
+    first, second = window.pcbnew.GetBoard().GetFootprints()
+    second.reference, second.field.text = first.reference, first.field.text
+    # The same transistor, drawn the other way round in KiCad.
+    for pad in second.pads:
+        pad.position = (-pad.position[0], -pad.position[1])
+    shown = ({"Q1": "180°", "Q2": "0°"}, {"Q1": "✓", "Q2": "✓"})
+    checked.set_enabled(True)
+    assert checked.cells == {"Q1": "pending", "Q2": "pending"}
+    checked.answer()
+    checked.hand_over()
+    assert (checked.cells, checked.signs) == shown
+
+    checked.cells.clear()
+    checked.signs.clear()
+    window.refresh_corrections([first.reference])
+    assert (checked.cells, checked.signs) == shown
+    checked.cells.clear()
+    checked.signs.clear()
+    window.populate_footprint_list()
+    assert (checked.cells, checked.signs) == shown
 
 
 def _close(window: Any) -> None:
