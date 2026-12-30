@@ -39,13 +39,15 @@ def _transistor(reference: str, lcsc: str = "C2132") -> Footprint:
 class CheckedList:
     """A window over two transistors whose check runs on recorded answers.
 
-    ``cells`` holds the text of each row's correction cell. What the check
-    hands to the window's own thread waits in ``handed_over``.
+    ``cells`` holds the text of each row's correction cell, ``signs`` the
+    glyph of its JLC cell. What the check hands to the window's own thread
+    waits in ``handed_over``.
     """
 
     def __init__(self, mainwindow: Any, window: Any, folder: Path) -> None:
         self.window = window
         self.cells: dict[str, str] = {}
+        self.signs: dict[str, str] = {}
         self.handed_over: list[tuple[Any, ...]] = []
         self.checks: list[Any] = []
         self.client = recorded_client()
@@ -56,17 +58,28 @@ class CheckedList:
         del window.populate_footprint_list
         window.get_correction = lambda _part, _corrections: "rule"
         window.partlist_data_model.ReplaceAll.side_effect = self._replace
-        window.partlist_data_model.set_correction.side_effect = self.cells.__setitem__
+        window.partlist_data_model.set_correction.side_effect = self._set
         mainwindow.wx.CallAfter = lambda *call: self.handed_over.append(call)
 
-    def _replace(self, entries: Any) -> None:
+    def _replace(self, entries: Any, signs: Any) -> None:
         self.cells.clear()
-        self.cells.update({row[0]: row[CORRECTION] for row, _part, _pending in entries})
+        self.signs.clear()
+        for row, _part, _pending in entries:
+            self._set(row[0], row[CORRECTION], signs[row[0]])
+
+    def _set(self, reference: str, correction: str, sign: Any) -> None:
+        self.cells[reference] = correction
+        self.signs[reference] = sign.glyph
 
     @property
     def title(self) -> str:
         """Return the title the column was given last."""
         return self.window.correction_column.SetTitle.call_args.args[0]
+
+    @property
+    def has_signs(self) -> bool:
+        """Return whether the JLC column is shown."""
+        return not self.window.jlc_column.SetHidden.call_args.args[0]
 
     def set_enabled(self, enabled: bool) -> None:
         """Change the setting, as its box in the Settings dialog does."""
@@ -113,19 +126,21 @@ def checked(
 def test_the_column_shows_the_rules_until_the_check_is_on(
     checked: CheckedList,
 ) -> None:
-    """The setting swaps the column's title and what it says, without a restart."""
+    """The setting swaps the columns and what they say, without a restart."""
     window = checked.window
     window.populate_footprint_list()
-    assert checked.title == "Correction"
+    assert (checked.title, checked.has_signs) == ("Correction", False)
     assert checked.cells == {"Q1": "rule", "Q2": "rule"}
+    assert checked.signs == {"Q1": "", "Q2": ""}
 
     checked.set_enabled(True)
-    assert checked.title == "Rotation"
+    assert (checked.title, checked.has_signs) == ("Rotation", True)
     assert checked.cells == {"Q1": "pending", "Q2": "rule"}
+    assert checked.signs == {"Q1": "◷", "Q2": ""}
     window.save_settings.assert_called_once_with()
 
     checked.set_enabled(False)
-    assert checked.title == "Correction"
+    assert (checked.title, checked.has_signs) == ("Correction", False)
     assert checked.cells == {"Q1": "rule", "Q2": "rule"}
     assert not window.session.footprints.running
 
@@ -133,12 +148,13 @@ def test_the_column_shows_the_rules_until_the_check_is_on(
 def test_a_verdict_reaches_its_row_on_the_windows_own_thread(
     checked: CheckedList,
 ) -> None:
-    """The check's thread hands the reference over; the window writes the cell."""
+    """The check's thread hands the reference over; the window writes the cells."""
     checked.set_enabled(True)
     checked.answer()
     assert checked.cells["Q1"] == "pending"
     checked.hand_over()
     assert checked.cells == {"Q1": "180°", "Q2": "rule"}
+    assert checked.signs == {"Q1": "✓", "Q2": ""}
 
 
 def _close(window: Any) -> None:
@@ -201,12 +217,13 @@ def test_a_part_that_got_no_verdict_shows_its_rule(checked: CheckedList) -> None
     checked.set_enabled(True)
     assert checked.cells["Q1"] == "pending"
     checked.answer()
-    window.get_correction = lambda part, rules: f"{rules} for {part['reference']}"
-    window.library.read_correction_data.return_value.corrections = "newer"
+    window.get_correction = lambda part, rules: f"{len(rules)} for {part['reference']}"
+    window.library.read_correction_data.return_value.corrections = ()
     # KiCad can have another board open by now, which is no reason to lock this one.
     window.session.check_board = MagicMock(side_effect=AssertionError)
     checked.hand_over()
-    assert checked.cells["Q1"] == "newer for Q1"
+    assert checked.cells["Q1"] == "0 for Q1"
+    assert checked.signs["Q1"] == "‖"
 
 
 def test_rules_that_cannot_be_read_show_where_they_are_needed(
