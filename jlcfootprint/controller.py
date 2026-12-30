@@ -262,6 +262,38 @@ class FootprintCheck:
         )
 
     # ------------------------------------------------------------------
+    # The user's own turn
+    # ------------------------------------------------------------------
+
+    def set_override(
+        self, part: BoardPart, rotation: Optional[int], note: str = ""
+    ) -> None:
+        """Turn a part, and each that shares its verdict, as the user says; None undoes it."""
+        key = (part.lcsc, part.footprint_hash)
+        with self.lock:
+            self.verdicts.set_override(
+                *key, rotation, note, footprint_name=part.footprint_name
+            )
+            for target, state in self.states.items():
+                if target[:2] == key:
+                    self.states[target] = replace(
+                        state,
+                        override_rotation=rotation,
+                        override_note=None if rotation is None else note or None,
+                    )
+
+    def sharing(self, part: BoardPart) -> tuple[str, ...]:
+        """Return the references an override of this part turns, each once."""
+        key = (part.lcsc, part.footprint_hash)
+        return tuple(
+            dict.fromkeys(
+                other.reference
+                for other in self.parts
+                if (other.lcsc, other.footprint_hash) == key
+            )
+        )
+
+    # ------------------------------------------------------------------
     # Judging and asking, with the lock held
     # ------------------------------------------------------------------
 

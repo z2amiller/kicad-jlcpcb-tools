@@ -215,6 +215,66 @@ def test_a_check_without_a_thread_is_not_kept(
     assert session.footprints.text("Q1") == "pending"
 
 
+def test_an_override_reaches_the_rows_and_the_next_session(
+    checking: SimpleNamespace,
+) -> None:
+    """Every part it turns is shown again, and the log names them."""
+    parts = [checking.part(sot23(f"Q{number}")) for number in range(1, 9)]
+    session = checking.session(*parts, checking.part(led("D1")))
+    _refresh(session)
+    outcome = session.footprints.set_override("Q2", 90, "seen in the preview")
+    names = tuple(f"Q{number}" for number in range(1, 9))
+    assert outcome.ok
+    assert session.notices.checked == [names]
+    assert [message.text for message in outcome.messages] == [
+        "C2132 on Q1, Q2, Q3, Q4, Q5, Q6 and 2 more: "
+        "turned 90° from now on, as you set it."
+    ]
+    assert session.footprints.text("Q8") == "90° set"
+
+    session.footprints.stop()
+    _refresh(session)
+    checking.answer()
+    assert session.footprints.text("Q1") == "90° set"
+    outcome = session.footprints.set_override("Q1", None)
+    assert "the rotation you set is removed" in outcome.messages[0].text
+    assert session.footprints.text("Q8") == "180°"
+
+
+def test_an_override_is_not_set_on_another_board(
+    checking: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """KiCad can have opened one since; the turn was meant for the part of the first."""
+    session = checking.session(checking.part(sot23("Q1")))
+    _refresh(session)
+    checking.answer()
+
+    def changed() -> None:
+        raise RuntimeError("another board is open")
+
+    monkeypatch.setattr(session, "check_board", changed)
+    assert not session.footprints.set_override("Q1", 90).ok
+    assert "another board is open" in session.notices.texts[0]
+    assert session.footprints.text("Q1") == "180°"
+
+
+@pytest.mark.parametrize("reference", ["Q2", "gone"])
+def test_a_part_the_check_does_not_cover_takes_no_override(
+    checking: SimpleNamespace, reference: str
+) -> None:
+    """Without an LCSC number there is nothing to keep it under; the user is told."""
+    session = checking.session(
+        checking.part(sot23("Q1")), checking.part(sot23("Q2", lcsc=""))
+    )
+    _refresh(session)
+    assert not session.footprints.set_override(reference, 90).ok
+    assert session.notices.texts == [
+        f"Unable to set the rotation of {reference}: "
+        f"the footprint check does not cover {reference}"
+    ]
+    assert session.notices.checked == []
+
+
 def test_a_panel_names_a_missing_part_once(checking: SimpleNamespace) -> None:
     """Every board of a panel has the part, under the same reference."""
     session = checking.session(
