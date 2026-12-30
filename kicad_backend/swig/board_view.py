@@ -13,7 +13,7 @@ from typing import Any, Optional
 import weakref
 
 from .. import BOARD_REPLACED, BackendError, BoardChanged, Unsupported
-from ..guards import guarded, unguarded
+from ..guards import each, guarded, unguarded
 from ..records import BoardLayers, CopperFacts, CopperLand, CopperTrack, GerberJob
 from .copper import read_copper_facts
 from .fab import export_drill, export_gerbers
@@ -358,6 +358,23 @@ def _give_margins(
             _check_margins(item, margins[key][0], pcbnew)
 
 
+def _give_net_classes(clone: Any, source: Any, guard: Callable[[], None]) -> None:
+    """Put the nets of a copy in the net classes they have on its source.
+
+    A copy does not get the project's classes, so a text that names the class of
+    a pad's net would say Default. Each class is a shared pointer, which the copy
+    can keep once the source is gone.
+    """
+    guard()
+    nets = source.GetNetsByName()
+    guard()
+    for net in each(nets.values(), guard):
+        name, net_class = str(net.GetNetname()), net.GetNetClassSlow()
+        copied = clone.FindNet(name) if name else None
+        if copied is not None:
+            copied.SetNetClass(net_class)
+
+
 def _copy_board(
     source: Any, content: str, pcbnew: Any, variant: str, guard: Callable[[], None]
 ) -> Any:
@@ -378,6 +395,7 @@ def _copy_board(
             raise BackendError("KiCad could not work out what the copy's copper joins")
         guard()
         clone.SetFileName(source.GetFileName())
+        _give_net_classes(clone, source, guard)
         guard()
         project = source.GetProject()
         guard()
