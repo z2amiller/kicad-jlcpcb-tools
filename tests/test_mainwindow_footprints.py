@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+import sqlite3
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -210,6 +211,46 @@ def test_a_new_part_number_is_checked_at_once(checked: CheckedList) -> None:
     assert checked.cells == {"Q1": "180°", "Q2": "rule"}
 
 
+def test_a_check_that_fails_shows_in_every_row(checked: CheckedList) -> None:
+    """The signs it gave before would pass for those of the new one."""
+    checked.set_enabled(True)
+    checked.answer()
+    checked.hand_over()
+    window = checked.window
+    assert checked.cells["Q1"] == "180°"
+    cache = Path(checked.checks[-1].cache.path)
+    cache.unlink()
+    cache.mkdir()
+    outcome = window.session.footprints.recheck()
+    checked.hand_over()
+    assert not outcome.ok
+    assert (checked.cells["Q1"], checked.signs["Q1"]) == ("Unresolved", "‖")
+
+
+def test_a_new_part_number_that_ends_the_check_shows_in_every_row(
+    checked: CheckedList, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """So does one that starts it again. Only its own row is filled with the number."""
+    checked.set_enabled(True)
+    checked.answer()
+    checked.hand_over()
+
+    def fails(*_args: Any, **_options: Any) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as locked:
+        locked.setattr(checked.checks[-1], "refresh", fails)
+        checked.window._apply_lcsc_assignments({"Q2": "C2132"})
+    checked.hand_over()
+    assert checked.cells == {"Q1": "Unresolved", "Q2": "Unresolved"}
+    assert checked.signs == {"Q1": "‖", "Q2": "‖"}
+
+    checked.window._apply_lcsc_assignments({"Q2": "C2132"})
+    checked.hand_over()
+    assert checked.cells == {"Q1": "180°", "Q2": "180°"}
+    assert checked.signs == {"Q1": "✓", "Q2": "✓"}
+
+
 def test_a_part_that_got_no_verdict_shows_its_rule(checked: CheckedList) -> None:
     """The cell goes from waiting to the rule, with the rules as they are by then."""
     window = checked.window
@@ -237,6 +278,35 @@ def test_rules_that_cannot_be_read_show_where_they_are_needed(
     checked.hand_over()
     assert checked.cells == {"Q1": "180°", "Q2": "Unresolved"}
     window.correction_status.Show.assert_called_with(True)
+
+
+def test_the_right_click_menu_fetches_the_selected_parts_again(
+    checked: CheckedList, mainwindow: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The submenu is there with the check on, and leaves out a part without a number."""
+    window = checked.window
+    window._inclusion_checkboxes = MagicMock()
+    window._inclusion_checkboxes.settle_for_menu.return_value = False
+    window.footprint_list.GetSelections.return_value = ["Q1", "Q2"]
+    append = MagicMock()
+    monkeypatch.setattr(mainwindow, "append_footprint_menu", append)
+    for name in ("Menu", "MenuItem"):
+        monkeypatch.setattr(mainwindow.wx, name, MagicMock(), raising=False)
+    window.OnRightDown(MagicMock())
+    append.assert_not_called()
+
+    checked.set_enabled(True)
+    checked.answer()
+    window.OnRightDown(MagicMock())
+    _menu, parent, footprints, selected, log = append.call_args.args
+    assert (parent, footprints) == (window, window.session.footprints)
+    assert selected == ["Q1"]
+    log(footprints.refetch(selected).messages)
+    checked.hand_over()
+    assert checked.cells["Q1"] == "pending"
+    checked.answer()
+    checked.hand_over()
+    assert checked.cells["Q1"] == "180°"
 
 
 def test_a_board_with_variants_does_not_follow_the_setting(

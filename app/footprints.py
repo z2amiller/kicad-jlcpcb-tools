@@ -46,9 +46,10 @@ logger = logging.getLogger(__name__)
 _BUCKETS = Buckets.default()
 
 _CANNOT_RUN = (
-    "The JLC footprint check can't run: {}. If its cache is damaged, delete {} and "
-    "the footprints are fetched again. To place the parts by your correction rules "
-    "instead, turn off 'Use JLC footprint data for rotations' in Settings."
+    "The JLC footprint check can't run: {}. If its cache is damaged, 'Clear cache' in "
+    "the right-click menu deletes it and has the footprints fetched again; the file is "
+    "{}. To place the parts by your correction rules instead, turn off 'Use JLC "
+    "footprint data for rotations' in Settings."
 )
 
 
@@ -86,6 +87,7 @@ class Footprints:
         if not self.wanted:
             self.stop()
             return False
+        before = (self.check, self.problem)
         try:
             self._follow(board)
         except Exception as error:
@@ -96,6 +98,9 @@ class Footprints:
             if self.problem != known:
                 logger.warning("The JLC footprint check can't run: %s", self.problem)
                 logger.debug("jlcfootprint: what stopped the check", exc_info=error)
+        if before not in ((None, ""), (self.check, self.problem)):
+            # The view can have read the board for a few of its rows only.
+            self.session.notifier.footprints_checked(tuple(self._rows))
         return True
 
     def text(self, reference: str) -> Optional[str]:
