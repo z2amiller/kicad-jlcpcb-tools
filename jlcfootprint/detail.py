@@ -21,6 +21,9 @@ SAME_PLACE_MM = 0.005
 Facts = list[tuple[str, str]]
 Point = tuple[float, float]
 
+# KiCad places a footprint by this point of its frame, wherever its pads are.
+KICAD_ORIGIN: Point = (0.0, 0.0)
+
 
 @dataclass(frozen=True)
 class PartDetail:
@@ -149,6 +152,7 @@ def your_facts(detail: PartDetail) -> Facts:
         ("Footprint", part.footprint_name),
         *_pad_facts(part.pads),
         ("Pins", _pins(functions.items())),
+        ("Origin", _from_the_middle(detail, KICAD_ORIGIN)),
         ("Side", "bottom, drawn as seen from there" if part.is_bottom else "top"),
         ("Courtyard", _box_size(part.courtyard)),
     ]
@@ -173,7 +177,12 @@ def jlc_facts(detail: PartDetail) -> Facts:
         *_pad_facts(known.pads),
         ("Pins", _pins((pin.number, pin.label) for pin in record.symbol_pins)),
         ("Marked +", _marked(known)),
-        ("Origin", _origin(detail)),
+        (
+            "Origin",
+            _from_the_middle(detail, detail.origin)
+            if detail.is_origin_sure
+            else "not known",
+        ),
         ("EasyEDA ID", record.puuid),
         fetched,
     ]
@@ -260,11 +269,9 @@ def _marked(known: Comparison) -> str:
     return ", ".join(found) or "nothing"
 
 
-def _origin(detail: PartDetail) -> str:
-    """Say where JLC's origin lies on your footprint."""
-    if not detail.is_origin_sure:
-        return "not known"
-    right, down = (at - middle for at, middle in zip(detail.origin, detail.middle))
+def _from_the_middle(detail: PartDetail, origin: Point) -> str:
+    """Say where an origin lies on your footprint."""
+    right, down = (at - middle for at, middle in zip(origin, detail.middle))
     moved = []
     if abs(right) >= SAME_PLACE_MM:
         moved.append(f"{abs(right):.2f} mm {'right' if right > 0 else 'left'}")

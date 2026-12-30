@@ -12,7 +12,15 @@ import pytest
 from jlcfootprint.boardfile import footprint_pads, parse_kicad_pcb
 from jlcfootprint.geometry import mirror_y
 from jlcfootprint.kicad_adapter import BoardPart
-from jlcfootprint.overlay import JLC, JLC_UNTURNED, LAYERS, YOURS, Shape, overlay
+from jlcfootprint.overlay import (
+    JLC,
+    JLC_UNTURNED,
+    LAYERS,
+    SHOWN_AT_FIRST,
+    YOURS,
+    Shape,
+    overlay,
+)
 from jlcfootprint.report import Rule
 from tools.jlcfootprint.validate_board import load_pro_index, load_pro_record
 
@@ -197,6 +205,46 @@ def test_the_marks_tell_the_two_ends_of_a_part_apart(
         # JLC's pin 1 is the anode, and your pin 2.
         assert (at_x == pytest.approx(pad, abs=1)) is (layer == JLC)
         assert (at_y - y) * side > 0, "yours above the pad, JLC's below it"
+    legend = overlay(detail, SIZE).legend
+    assert "Positive pad: yours + above it, JLC's + below it." in legend
+
+
+def test_both_origins_show_where_they_meet(details: Callable[..., Any]) -> None:
+    """KiCad's is the thin one on top; JLC's lies 0.1 mm beside it on this SOT-23."""
+    detail = details(sot23("Q1"), recorded("C2132"))
+    shapes = overlay(detail, SIZE).shapes
+    layers = [each.layer for each in shapes if each.role == "origin"]
+    assert layers == [JLC, JLC, YOURS, YOURS]
+    widths = {each.layer: each.width for each in shapes if each.role == "origin"}
+    assert widths[JLC] > widths[YOURS] + 2
+    yours, theirs = (
+        _middle_of(_marks(detail, "origin", layer)) for layer in (YOURS, JLC)
+    )
+    assert theirs[1] == pytest.approx(yours[1])
+    assert 5 < theirs[0] - yours[0] < 25
+    # Without JLC's data there is yours alone.
+    unknown = overlay(details(sot23("Q1")), SIZE).shapes
+    assert {each.layer for each in unknown if each.role == "origin"} == {YOURS}
+
+
+@pytest.mark.parametrize("far", [0.0, 12.0])
+def test_an_origin_on_pin_1_or_far_from_the_pads_is_seen(
+    details: Callable[..., Any], far: float
+) -> None:
+    """KiCad's connectors have theirs on pin 1, and a footprint can have it anywhere."""
+    part = two_pads("J1", "C1", "Lib:Header", 2.54, (1.7, 1.7))
+    first = part.pads[0]
+    moved = tuple(
+        pad._replace(x=pad.x - first.x + far, y=pad.y - first.y) for pad in part.pads
+    )
+    detail = details(replace(part, pads=moved))
+    arms = _marks(detail, "origin", YOURS)
+    assert all(0 < x < SIZE[0] for arm in arms for x in arm[::2])
+    ((x, _y, dot),) = _marks(detail, "pin1", YOURS)
+    if not far:
+        assert _middle_of(arms)[0] == pytest.approx(x)
+        ((x1, y1, x2, y2), _other) = arms
+        assert ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5 / 2 > dot + 2
 
 
 def test_jlcs_plus_is_left_out_where_its_drawings_disagree(
@@ -208,7 +256,7 @@ def test_jlcs_plus_is_left_out_where_its_drawings_disagree(
     marked = replace(marks, positive_pad="1", positive_pin="2")
     detail = replace(detail, comparison=detail.comparison._replace(marks=marked))
     assert _marks(detail, "plus", JLC) == []
-    assert "JLC's positive one" not in overlay(detail, SIZE).legend
+    assert "Positive pad: yours + above it." in overlay(detail, SIZE).legend
 
 
 def test_a_pad_of_a_free_shape_is_only_a_box(details: Callable[..., Any]) -> None:
@@ -224,7 +272,7 @@ def test_a_pad_of_a_free_shape_is_only_a_box(details: Callable[..., Any]) -> Non
     # An origin worked out from such pads is not JLC's for sure.
     assert detail.turn == 180
     assert _marks(detail, "origin", JLC) == []
-    assert "JLC's origin" not in legend
+    assert "Origin: yours a thin ×." in legend
 
 
 @pytest.mark.parametrize(
@@ -269,12 +317,30 @@ def test_the_legend_explains_what_is_drawn(
     """It names the marks that are there, and says when JLC's pads are not known."""
     detail = details(sod323("D1", "KA"), recorded("C7502694") if known else None)
     legend = overlay(detail, SIZE).legend
-    assert legend.startswith("Grid: 1 mm. Dot: your pin 1.")
-    assert ("Ring: JLC's pin 1." in legend) is known
-    assert ("×: JLC's origin." in legend) is known
-    assert ("JLC's pads are not known." in legend) is not known
-    assert "+ above a pad: your positive one." in legend
-    assert "pin 1" not in overlay(detail, SIZE, ()).legend
+    assert legend == (
+        "Grid: 1 mm. Pin 1: yours a dot, JLC's a magenta ring. "
+        "Positive pad: yours + above it. Origin: yours a thin ×, JLC's a blue ×."
+        if known
+        else "Grid: 1 mm. Pin 1: yours a dot. Positive pad: yours + above it. "
+        "Origin: yours a thin ×. JLC's pads are not known."
+    )
+    assert "Pin 1" not in overlay(detail, SIZE, ()).legend
+
+
+def test_the_marks_and_their_lines_grow_with_the_density(
+    details: Callable[..., Any],
+) -> None:
+    """On a screen of double density they would be half as large otherwise."""
+    detail = details(sot23("Q1"), recorded("C2132"))
+    once, twice = (
+        [
+            (each.at[2], each.width)
+            for each in overlay(detail, SIZE, SHOWN_AT_FIRST, density).shapes
+            if each.role == "pin1" and each.layer == JLC
+        ]
+        for density in (1.0, 2.0)
+    )
+    assert twice == [(2 * radius, 2 * width) for radius, width in once]
 
 
 @pytest.mark.parametrize("size", [(1.0, 1.0), (30.0, 900.0), (4000.0, 3000.0)])

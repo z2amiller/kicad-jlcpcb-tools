@@ -16,7 +16,7 @@ from collections.abc import Collection, Iterable
 import math
 from typing import NamedTuple, Optional
 
-from .detail import PartDetail, Point
+from .detail import KICAD_ORIGIN, PartDetail, Point
 from .fit import centreless
 from .geometry import Pad, pad_geom, rotate
 from .kicad_adapter import BoardPart
@@ -33,10 +33,15 @@ MARGIN = 0.15  # around all the pads, as a part of their size
 GRIDS_MM = (0.5, 1.0, 2.0, 5.0, 10.0, 20.0)
 MOST_LINES = 200  # on the canvas's longer side; a denser grid is left out
 # The marks keep these sizes at any scale, in pixels of a screen of normal density.
-DOT = 3.0
-RING = 6.0
-ARM = 4.0
+DOT = 5.0
+RING = 8.0
+RING_WIDTH = 2.0
+ARM = 4.0  # of a plus
 GAP = 5.0  # between a pad and its plus
+# The arms reach out of the dot, for many of KiCad's connectors have their origin on
+# pin 1.  JLC's origin is the wider one and lies below, so both show where they meet.
+ORIGIN_ARM = 8.0
+JLC_ORIGIN_WIDTH = 4.0
 
 
 class Shape(NamedTuple):
@@ -44,13 +49,15 @@ class Shape(NamedTuple):
 
     ``at`` is the four corners of a ``pad``, the centre and the radius of a
     ``circle``, or both ends of a ``line``: x and y by turns.  ``role`` says what it
-    stands for: ``pad``, ``grid``, ``pin1``, ``plus`` or ``origin``.
+    stands for: ``pad``, ``grid``, ``pin1``, ``plus`` or ``origin``.  ``width`` is that
+    of its lines.
     """
 
     kind: str
     role: str
     layer: str
     at: tuple[float, ...]
+    width: float = 1.0
 
 
 class Overlay(NamedTuple):
@@ -113,9 +120,13 @@ def overlay(
         JLC: _turned(theirs, detail.turn, origin),
         YOURS: _yours(detail.part),
     }
-    middle, extent = _around(
-        [corner for each in pads.values() for pad in each for corner in _corners(pad)]
-    )
+    origins = {YOURS: KICAD_ORIGIN}
+    if theirs and detail.is_origin_sure:
+        origins[JLC] = origin
+    corners = [
+        corner for each in pads.values() for pad in each for corner in _corners(pad)
+    ]
+    middle, extent = _around([*corners, *origins.values()])
     scale = min(size[0] / extent[0], size[1] / extent[1])
 
     def at(x: float, y: float) -> Point:
@@ -143,15 +154,18 @@ def overlay(
             x, y = at(pad.x, pad.y)
             if pad.number == "1":
                 radius = (DOT if mine else RING) * density
-                shapes.append(Shape("circle", "pin1", layer, (x, y, radius)))
+                width = 1.0 if mine else RING_WIDTH * density
+                shapes.append(Shape("circle", "pin1", layer, (x, y, radius), width))
             if pad.number == positive[layer]:
                 # Yours above the pad and JLC's below it, so that both are seen
                 # where the two pads lie on each other.
                 away = pad_geom(pad)[3] * scale / 2 + (GAP + ARM) * density
                 y = y - away if mine else y + away
                 shapes.extend(_cross("plus", layer, (x, y), ARM * density, 0))
-    if JLC in shown and theirs and detail.is_origin_sure:
-        shapes.extend(_cross("origin", JLC, at(*origin), ARM * density, 45))
+    for layer, width in ((JLC, JLC_ORIGIN_WIDTH), (YOURS, 1.0)):
+        if layer in shown and layer in origins:
+            place, arm = at(*origins[layer]), ORIGIN_ARM * density
+            shapes.extend(_cross("origin", layer, place, arm, 45, width * density))
     boxed = any(centreless(pad) for each in shown.values() for pad in each)
     return Overlay(shapes, _legend(detail, shapes, pitch, boxed))
 
@@ -169,14 +183,16 @@ def _grid(size: Point, step: float) -> list[Shape]:
     return shapes
 
 
-def _cross(role: str, layer: str, at: Point, arm: float, angle: int) -> list[Shape]:
+def _cross(
+    role: str, layer: str, at: Point, arm: float, angle: int, width: float = 1.0
+) -> list[Shape]:
     """Return two lines that cross at a point, a plus at 0 degrees and an x at 45."""
     shapes = []
     for direction in (angle, angle + 90):
         x = arm * math.cos(math.radians(direction))
         y = arm * math.sin(math.radians(direction))
         ends = (at[0] - x, at[1] - y, at[0] + x, at[1] + y)
-        shapes.append(Shape("line", role, layer, ends))
+        shapes.append(Shape("line", role, layer, ends, width))
     return shapes
 
 
@@ -219,25 +235,29 @@ def _jlc_positive(detail: PartDetail) -> Optional[str]:
 def _legend(
     detail: PartDetail, shapes: Iterable[Shape], pitch: float, boxed: bool
 ) -> str:
-    """Explain the marks that are drawn. ``boxed`` pads have another shape than drawn."""
+    """Explain the marks that are drawn. ``boxed`` pads have another shape than drawn.
+
+    The marks fill a line of the smallest dialog, so what else there is to say has its
+    own.
+    """
     drawn = {(shape.role, shape.layer) for shape in shapes}
     theirs = {role for role, layer in drawn if layer in (JLC, JLC_UNTURNED)}
-    lines = [
-        text
-        for text, is_drawn in (
-            (f"Grid: {pitch:g} mm.", ("grid", "") in drawn),
-            ("Dot: your pin 1.", ("pin1", YOURS) in drawn),
-            ("Ring: JLC's pin 1.", "pin1" in theirs),
-            ("+ above a pad: your positive one.", ("plus", YOURS) in drawn),
-            ("+ below a pad: JLC's positive one.", "plus" in theirs),
-            ("×: JLC's origin.", "origin" in theirs),
-            (
-                "A pad of a free shape is drawn as a box, which can lie off its copper.",
-                boxed,
-            ),
-        )
-        if is_drawn
-    ]
+    said = [f"Grid: {pitch:g} mm."] if ("grid", "") in drawn else []
+    for role, subject, your_mark, jlc_mark in (
+        ("pin1", "Pin 1", "a dot", "a magenta ring"),
+        ("plus", "Positive pad", "+ above it", "+ below it"),
+        ("origin", "Origin", "a thin ×", "a blue ×"),
+    ):
+        marks = [f"yours {your_mark}"] if (role, YOURS) in drawn else []
+        if role in theirs:
+            marks.append(f"JLC's {jlc_mark}")
+        if marks:
+            said.append(f"{subject}: {', '.join(marks)}.")
     if not detail.comparison.pads:
-        lines.append("JLC's pads are not known.")
-    return " ".join(lines)
+        said.append("JLC's pads are not known.")
+    line = " ".join(said)
+    if boxed:
+        line += (
+            "\nA pad of a free shape is drawn as a box, which can lie off its copper."
+        )
+    return line

@@ -109,6 +109,7 @@ def test_the_facts_name_both_footprints(
         ("Pads", "3"),
         ("Pitch", "1.90 mm"),
         ("Pins", "1 = B, 2 = E, 3 = C"),
+        ("Origin", "the middle of your pads"),
         ("Side", "top"),
         ("Courtyard", "none"),
     ]
@@ -129,6 +130,16 @@ def test_the_facts_name_both_footprints(
     )
     assert dict(your_facts(bottom))["Side"] == "bottom, drawn as seen from there"
     assert dict(your_facts(bottom))["Courtyard"] == "2.00 x 4.50 mm"
+
+
+def test_where_your_origin_lies(details: Callable[..., Any]) -> None:
+    """KiCad's connectors have theirs on pin 1, not in the middle."""
+    part = sot23("Q1")
+    pads = tuple(pad._replace(x=pad.x + 1.5, y=pad.y - 0.25) for pad in part.pads)
+    detail = details(replace(part, pads=pads), recorded("C2132"))
+    assert dict(your_facts(detail))["Origin"] == (
+        "1.50 mm left, 0.25 mm down from the middle of your pads"
+    )
 
 
 def test_where_jlcs_origin_lies(details: Callable[..., Any]) -> None:

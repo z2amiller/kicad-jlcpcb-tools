@@ -12,12 +12,14 @@ from typing import Any
 import pytest
 
 from .jlcfootprint_detail_support import look_closer
-from .jlcfootprint_fetch_support import sot23
+from .jlcfootprint_fetch_support import led, sot23
 from .jlcfootprint_support import recorded
 from .native_wx_support import pump, run_native, wait_until
 from .wx_harness import load_siblings
 
 pytestmark = pytest.mark.native_wx
+
+BARE = (255, 255, 0)  # what the drawing is painted on here, a colour it does not have
 
 
 class _Footprints:
@@ -324,7 +326,7 @@ def _painted(ui: SimpleNamespace, x: float, y: float) -> tuple[int, ...]:
     wx, canvas = ui.wx, ui.dialog.canvas
     bitmap = wx.Bitmap(*canvas.GetClientSize())
     dc = wx.MemoryDC(bitmap)
-    dc.SetBackground(wx.Brush(wx.Colour(255, 0, 255)))
+    dc.SetBackground(wx.Brush(wx.Colour(*BARE)))
     dc.Clear()
     draw = type(ui.dialog).__init__.__globals__["draw"]
     draw(dc, canvas.overlay().shapes)
@@ -345,20 +347,68 @@ def test_a_switched_layer_is_drawn(opened: Callable[..., None]) -> None:
             for shape in canvas.overlay().shapes
             if (shape.role, shape.layer) == ("pad", "jlc")
         )
+        ((x, y, radius),) = (
+            shape.at
+            for shape in canvas.overlay().shapes
+            if (shape.role, shape.layer) == ("pin1", "jlc")
+        )
+        red, green, blue = _painted(ui, x - radius, y)
+        assert min(red, blue) > green + 100, "JLC's pin 1 is magenta"
         # Clear of the marks in the middle of the pad.
         x = first.at[0] + (first.at[4] - first.at[0]) * 0.2
         y = first.at[1] + (first.at[5] - first.at[1]) * 0.2
-        bare = (255, 0, 255)
-        assert _painted(ui, x, y) != bare
-        assert "Ring: JLC's pin 1." in dialog.legend.GetLabel()
+        assert _painted(ui, x, y) != BARE
+        assert "JLC's a magenta ring" in dialog.legend.GetLabel()
         for shown in (False, True):
             box = dialog.layer_boxes["jlc"]
             box.SetValue(shown)
             event = wx.CommandEvent(wx.wxEVT_CHECKBOX, box.GetId())
             event.SetInt(int(shown))
             box.ProcessEvent(event)
-            assert (_painted(ui, x, y) != bare) is shown
-            assert ("Ring: JLC's pin 1." in dialog.legend.GetLabel()) is shown
+            assert (_painted(ui, x, y) != BARE) is shown
+            assert ("JLC's a magenta ring" in dialog.legend.GetLabel()) is shown
+
+    opened(check)
+
+
+def test_the_marks_are_explained_in_full(
+    opened: Callable[..., None], tmp_path: Path
+) -> None:
+    """At the smallest size, too, and with the line that a free shape adds."""
+    # An LED has every mark there is.
+    plain = look_closer(tmp_path, led("D1"), recorded("C2286"))
+    pads = tuple(pad._replace(shape="custom") for pad in plain.part.pads)
+    free = replace(plain, part=replace(plain.part, pads=pads))
+
+    def check(ui: SimpleNamespace) -> None:
+        dialog, legend = ui.dialog, ui.dialog.legend
+        dialog.SetSize(dialog.GetMinSize())
+
+        def show(detail: Any) -> int:
+            """Show a part, and return how high its drawing is then."""
+            dialog._read = lambda: detail
+            dialog.refresh()
+            pump(ui.wx)
+            needed, got = legend.GetBestSize(), legend.GetSize()
+            assert needed.width <= got.width
+            assert needed.height <= got.height
+            return dialog.canvas.GetSize().height
+
+        below = show(plain)
+        for mark in ("a magenta ring", "+ below it", "a blue ×."):
+            assert mark in legend.GetLabel()
+        assert show(free) < below
+        assert "\nA pad of a free shape" in legend.GetLabel()
+
+        # JLC's pads are plain, so the line goes with yours.
+        box = dialog.layer_boxes["yours"]
+        box.SetValue(False)
+        event = ui.wx.CommandEvent(ui.wx.wxEVT_CHECKBOX, box.GetId())
+        event.SetInt(0)
+        box.ProcessEvent(event)
+        pump(ui.wx)
+        assert "\n" not in legend.GetLabel()
+        assert dialog.canvas.GetSize().height == below
 
     opened(check)
 

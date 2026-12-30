@@ -47,11 +47,17 @@ _LAYER_NAMES = {
     JLC: "JLC's pads (filled)",
     JLC_UNTURNED: "JLC's pads, not turned",
 }
+# JLC's own preview marks pin 1 in magenta as well.
+_JLC_PIN_1 = ((255, 80, 255), (200, 0, 200))
 # On a dark and on a light background; everything else has the colour of text.
 _COLOURS = {
-    "grid": ((64, 64, 64), (222, 222, 222)),
-    JLC: ((64, 110, 190), (140, 180, 240)),
-    JLC_UNTURNED: ((96, 96, 96), (190, 190, 190)),
+    ("grid", ""): ((64, 64, 64), (222, 222, 222)),
+    ("pad", JLC): ((64, 110, 190), (140, 180, 240)),
+    ("pad", JLC_UNTURNED): ((96, 96, 96), (190, 190, 190)),
+    ("pin1", JLC): _JLC_PIN_1,
+    ("pin1", JLC_UNTURNED): _JLC_PIN_1,
+    # It can lie on a pad of JLC's, so it is stronger than those.
+    ("origin", JLC): ((0, 150, 255), (0, 80, 230)),
 }
 
 
@@ -59,12 +65,11 @@ def draw(dc: Any, shapes: Iterable[Shape]) -> None:
     """Draw the shapes of an overlay."""
     text = wx.SystemSettings.GetColour(wx.SYS_COLOUR_WINDOWTEXT)
     for shape in shapes:
-        role = shape.layer if shape.role == "pad" else shape.role
-        shades = _COLOURS.get(role)
+        shades = _COLOURS.get((shape.role, shape.layer))
         colour = text if shades is None else wx.Colour(*shades[0 if on_dark() else 1])
         # A pad of JLC's is filled, and so is the dot on your pin 1.
         filled = (shape.role == "pad") != (shape.layer == YOURS)
-        dc.SetPen(wx.Pen(colour))
+        dc.SetPen(wx.Pen(colour, max(1, round(shape.width))))
         dc.SetBrush(wx.Brush(colour) if filled else wx.TRANSPARENT_BRUSH)
         at = [round(value) for value in shape.at]
         if shape.kind == "pad":
@@ -248,6 +253,8 @@ class FootprintDetailsDialog(wx.Dialog):
             def switch(event: Any, layer: str = layer) -> None:
                 self.canvas.show_layer(layer, event.IsChecked())
                 self._show_legend()
+                # It can have a line more now, or one less.
+                self.Layout()
 
             box.Bind(wx.EVT_CHECKBOX, switch)
             self.layer_boxes[layer] = box
