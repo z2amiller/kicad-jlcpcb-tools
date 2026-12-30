@@ -25,7 +25,7 @@ def test_the_submenu_acts_on_the_selected_part(window_ui: Any, enabled: bool) ->
         dialog.settings["jlcfootprint"] = {"enabled": enabled}
         done: list[Any] = []
         outcome = SimpleNamespace(messages=())
-        footprints.refetch = lambda references: done.append(references) or outcome
+        footprints.refetch = lambda keys: done.append(keys) or outcome
         footprints.recheck = lambda: done.append("board") or outcome
         labels: list[str] = []
 
@@ -49,6 +49,7 @@ def test_the_submenu_acts_on_the_selected_part(window_ui: Any, enabled: bool) ->
         dialog.footprint_list.SelectAll()
         dialog.OnRightDown(wx.dataview.DataViewEvent())
         assert labels == (["JLC footprint"] if enabled else [])
-        assert done == ([["R1"], "board"] if enabled else [])
+        (part,) = dialog.session.board.components
+        assert done == ([[part.key], "board"] if enabled else [])
 
     window_ui.run(check)
