@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import wx
 
 from .copper_zone_preview import ZonePreviewRenderer
 from .copper_zones import EmptyCopperZone
 from .impedance.dialog_preview import PreviewCanvas
+
+if TYPE_CHECKING:
+    from .kicad_backend import BoardOutput
 
 
 class EmptyCopperZonesDialog(wx.Dialog):
@@ -18,8 +21,8 @@ class EmptyCopperZonesDialog(wx.Dialog):
     def __init__(
         self,
         parent: Any,
-        board: Any,
-        pcbnew_module: Any,
+        output: BoardOutput,
+        settings_dir: str,
         regions: Sequence[EmptyCopperZone],
         *,
         for_review: bool = True,
@@ -113,7 +116,7 @@ class EmptyCopperZonesDialog(wx.Dialog):
             self._wrap_text()
             self.Layout()
             try:
-                self._renderer = ZonePreviewRenderer(board, pcbnew_module)
+                self._renderer = ZonePreviewRenderer(output, settings_dir)
             except Exception as error:
                 self._renderer_error = str(error)
             if self._regions:

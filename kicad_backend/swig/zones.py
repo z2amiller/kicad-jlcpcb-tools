@@ -1,8 +1,10 @@
 """Fill a board's copper zones and find those left without copper."""
 
+from collections.abc import Callable
 from typing import Any, Optional
 
 from .. import BackendError
+from ..guards import each, unguarded
 from ..records import EmptyZone
 from .read import board_layer
 
@@ -17,6 +19,27 @@ def refill_zones(board: Any, pcbnew: Any) -> None:
             raise BackendError("Copper zone filling failed. Refill zones and retry.")
     finally:
         pcbnew.Refresh()
+
+
+def zones_filled(board: Any, check: Callable[[], None] = unguarded) -> bool:
+    """Return whether every copper zone is filled, and none marked to be again.
+
+    ``check`` is called before each read of the board, and before each zone.
+    """
+
+    def filled(zone: Any) -> bool:
+        """Pass over rule areas and zones on technical layers, which hold no copper."""
+        holds_copper = zone.IsOnCopperLayer() and not zone.GetIsRuleArea()
+        return not holds_copper or (zone.IsFilled() and not zone.NeedRefill())
+
+    check()
+    if not all(filled(zone) for zone in each(board.Zones(), check)):
+        return False
+    return all(
+        filled(zone)
+        for footprint in each(board.GetFootprints(), check)
+        for zone in each(footprint.Zones(), check)
+    )
 
 
 def _copy_point(point: Any) -> _Point:

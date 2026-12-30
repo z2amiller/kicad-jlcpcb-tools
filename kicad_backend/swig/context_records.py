@@ -22,7 +22,7 @@ from typing import Any, Optional
 from .. import BackendError
 from ..guards import each, unguarded
 from .board_items import collection_items, generator_items, has_collection
-from .detached import empty_board, record_tokens
+from .detached import copy_settings, empty_board, record_tokens
 from .text_context import text_context_records
 
 _FILL_CACHE_TOKEN = re.compile(r"\((filled_polygon|fill_segments|pcbplotparams)\b")
@@ -202,35 +202,7 @@ def settings_records(
     check()
     try:
         with empty_board(pcbnew_module) as settings_board:
-            # What a getter returns can be the board's own object, so the board
-            # has to be there for the setter too.
-            check()
-            design_settings = board.GetDesignSettings()
-            check()
-            settings_board.SetDesignSettings(design_settings)
-            check()
-            enabled_layers = board.GetEnabledLayers()
-            check()
-            settings_board.SetEnabledLayers(enabled_layers)
-            check()
-            layer_ids = tuple(enabled_layers.Seq())
-            # Read every setting _copy_settings in impedance/board_copy.py copies
-            # for a capture. Title and property substitutions can change visible
-            # text without changing a drawing's raw record.
-            for suffix in ("PageSettings", "TitleBlock", "Properties"):
-                check()
-                getter = getattr(board, "Get" + suffix, None)
-                if callable(getter):
-                    value = getter()
-                    check()
-                    getattr(settings_board, "Set" + suffix)(value)
-            for suffix in ("LayerName", "LayerType"):
-                check()
-                getter = getattr(board, "Get" + suffix, None)
-                if callable(getter):
-                    setter = getattr(settings_board, "Set" + suffix)
-                    for layer_id in each(layer_ids, check):
-                        setter(layer_id, getter(layer_id))
+            copy_settings(board, settings_board, check)
             output = output_class()
             formatter = io_class()
             formatter.FormatBoardToFormatter(output, settings_board)

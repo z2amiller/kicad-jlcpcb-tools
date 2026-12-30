@@ -259,14 +259,19 @@ class _Board(PairBoard):
 class _SettingsBoard:
     """The empty board whose settings are written out in the open board's place."""
 
-    thisown = False
+    this, thisown = None, False
 
     def __init__(self, reads: _Reads) -> None:
         self._reads = reads
 
+    @staticmethod
+    def __swig_destroy__(_this: Any) -> None:
+        """Release the board."""
+
     def __getattr__(self, name: str) -> Callable[..., None]:
         """Take any setting, and note those that are the open board's own object."""
-        assert name.startswith("Set")
+        if not name.startswith("Set"):
+            raise AttributeError(name)
         copied = name in {"SetLayerName", "SetLayerType"}
         return lambda *_values: None if copied else self._reads.add(name)
 
@@ -275,11 +280,11 @@ def _editor(reads: _Reads) -> SimpleNamespace:
     """Return a pcbnew module that gives a snapshot everything it asks for."""
 
     class Formatter(FakeSerializer):
-        """Write items, and the settings of a board KiCad loaded from a file."""
+        """Write items, and the settings of a board KiCad read from memory."""
 
-        def LoadBoard(self, _path: str, _append: Any) -> Any:
+        def DoLoad(self, _reader: Any, *_nothing: Any) -> Any:
             """Return an empty board."""
-            reads.add("LoadBoard")
+            reads.add("DoLoad")
             return _SettingsBoard(reads)
 
         def FormatBoardToFormatter(self, _output: Any, _board: Any) -> None:
@@ -289,7 +294,7 @@ def _editor(reads: _Reads) -> SimpleNamespace:
     module = pcbnew()
     module.PCB_IO_KICAD_SEXPR = Formatter
     module.STRING_FORMATTER = lambda: SimpleNamespace(GetString=lambda: "(kicad_pcb)")
-    module.BOARD = SimpleNamespace(__swig_destroy__=lambda _board: None)
+    module.STRING_LINE_READER = lambda content, _name: content
     module.BOARD_ITEM = type("BOARD_ITEM", (), {})
     module.Cast_to_BOARD_ITEM = lambda item: item
     module.PCB_GENERATOR_T = 21

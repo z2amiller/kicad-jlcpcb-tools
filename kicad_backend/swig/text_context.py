@@ -1,10 +1,8 @@
-"""Preserve native shown text without attaching a live PROJECT to a render copy.
+"""Read the text a board shows, with its project's and its variant's values.
 
-Resolve source text first, copy only plain values, and mutate independently owned
-counterparts only when their native shown text differs. Native read-back checks
-guard against a second expansion/unescape pass or different textbox wrapping.
-This is logically read-only for the source model; native font/text caches may be
-consulted by const shown-text methods.
+KiCad fills in a text's variables whenever it shows the text, so the board's own
+records don't tell when a value changed. This reads each text as KiCad draws it.
+It writes nothing to the board, though KiCad may fill its own font caches.
 """
 
 from collections.abc import Callable, Collection
@@ -39,12 +37,12 @@ _MAX_NATIVE_POINTER_DEPTH = 8
 
 
 class TextContextError(BackendError):
-    """Report unsupported or unpreservable live rendered text."""
+    """Say which text of the board could not be read as KiCad draws it."""
 
 
 @dataclass(frozen=True)
 class ResolvedText:
-    """Carry immutable text values across native board ownership boundaries."""
+    """A text of the board, as stored and as shown."""
 
     item_id: str
     kind: str
@@ -105,7 +103,7 @@ def _native_pointer(item: Any) -> Optional[int]:
 
 
 def _same_native_item(first: Any, second: Any) -> bool:
-    """Reject shared native allocations even when SWIG creates nested wrappers."""
+    """Tell one item listed twice from two, though SWIG wraps each anew."""
     if first is second:
         return True
     first_pointer, second_pointer = _native_pointer(first), _native_pointer(second)
@@ -133,9 +131,11 @@ def _literal_table(table: Any, pcbnew_module: Any) -> None:
 
 
 def _text_items(
-    board: Any, pcbnew_module: Any, check: Callable[[], None] = unguarded
+    board: Any,
+    pcbnew_module: Any,
+    check: Callable[[], None],
 ) -> dict[str, Any]:
-    """Enumerate typed text, footprint children and supported table cells once."""
+    """List each text of the board, in footprints and tables too."""
     result: dict[str, Any] = {}
 
     def visit(item: Any) -> None:
@@ -217,12 +217,13 @@ def _lies_on(item: Any, pcbnew_module: Any, layers: Collection[str]) -> bool:
 def resolve_text_context(
     board: Any,
     pcbnew_module: Any,
-    *,
-    include_hidden_fields: bool = True,
     unplotted_layers: Collection[str] = (),
     check: Callable[[], None] = unguarded,
 ) -> tuple[ResolvedText, ...]:
-    """Resolve live values, retaining hidden dependency fields for render copies."""
+    """Return the texts that show, less those on ``unplotted_layers``, by UUID.
+
+    A text with a hidden field's value in it is returned as it shows.
+    """
     try:
         result = []
         items = _text_items(board, pcbnew_module, check)
@@ -230,7 +231,7 @@ def resolve_text_context(
             kind = _kind(item)
             if unplotted_layers and _lies_on(item, pcbnew_module, unplotted_layers):
                 continue
-            if kind == "PCB_FIELD" and not include_hidden_fields:
+            if kind == "PCB_FIELD":
                 visible = _typed(item, "IsVisible").IsVisible()
                 if type(visible) is not bool:
                     raise TextContextError(
@@ -265,86 +266,5 @@ def text_context_records(
             ensure_ascii=True,
             separators=(",", ":"),
         )
-        for value in resolve_text_context(
-            board,
-            pcbnew_module,
-            include_hidden_fields=False,
-            unplotted_layers=unplotted_layers,
-            check=check,
-        )
+        for value in resolve_text_context(board, pcbnew_module, unplotted_layers, check)
     )
-
-
-def apply_text_context(
-    source: Any,
-    detached: Any,
-    pcbnew_module: Any,
-    values: tuple[ResolvedText, ...],
-) -> None:
-    """Materialize values only on verified independent counterparts, then read back."""
-    try:
-        if _same_native_item(source, detached):
-            raise TextContextError(
-                "PCB text capture requires an independent detached board."
-            )
-        originals = _text_items(source, pcbnew_module)
-        targets = _text_items(detached, pcbnew_module)
-        identifiers = {value.item_id for value in values}
-        if (
-            len(identifiers) != len(values)
-            or identifiers != set(originals)
-            or identifiers != set(targets)
-        ):
-            raise TextContextError(
-                "Rendered text counterparts changed or disappeared during snapshotting."
-            )
-        changes = []
-        for value in values:
-            original, target = originals[value.item_id], targets[value.item_id]
-            if _same_native_item(original, target):
-                raise TextContextError(
-                    "PCB text capture requires independent detached text items."
-                )
-            if _kind(original) != value.kind or _kind(target) != value.kind:
-                raise TextContextError(
-                    f"Rendered text counterpart type changed: {value.item_id}."
-                )
-            if (
-                original.GetText() != value.raw_text
-                or _shown_text(original, value.kind) != value.shown_text
-            ):
-                raise TextContextError(
-                    "Source PCB text changed while creating its snapshot."
-                )
-            if _shown_text(target, value.kind) == value.shown_text:
-                continue
-            if value.kind.startswith("PCB_DIM_"):
-                # SetText invokes virtual ClearRenderCache, which calls Update
-                # for native dimensions and can regenerate text and geometry.
-                raise TextContextError(
-                    "Cannot preserve changed dimension text with these KiCad bindings. "
-                    "Use a literal dimension label before impedance capture."
-                )
-            if _EXPANSION.search(value.shown_text):
-                raise TextContextError(
-                    f"Cannot safely preserve resolved {value.kind} text containing expansion/escape tokens."
-                )
-            if not callable(getattr(target, "SetText", None)):
-                raise TextContextError(
-                    f"KiCad cannot materialize detached {value.kind} text."
-                )
-            changes.append((target, value.shown_text))
-        for target, shown in changes:
-            target.SetText(shown)
-        # Changing a footprint field can also affect an item skipped above.
-        # Verify the complete set after all writes, not just each changed item.
-        for value in values:
-            if _shown_text(targets[value.item_id], value.kind) != value.shown_text:
-                raise TextContextError(
-                    f"Detached {value.kind} shown text does not match the live board "
-                    "after materialization (wrapping, escaping or field dependency)."
-                )
-    except TextContextError:
-        raise
-    except Exception as error:
-        raise TextContextError(f"Cannot preserve native PCB text: {error}") from error

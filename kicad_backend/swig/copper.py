@@ -290,12 +290,14 @@ def _track(
     return replace(arc, outline=outline)
 
 
-def _bounds(board: Any) -> Optional[tuple[int, int, int, int]]:  # noqa: UP045
+def edge_bounds(board: Any) -> Optional[tuple[int, int, int, int]]:  # noqa: UP045
     """Return the box around the board's edges, or None for a board without any."""
     getter = getattr(board, "GetBoardEdgesBoundingBox", None)
-    if not callable(getter):
-        return None
-    box = getter()
+    return box_bounds(getter()) if callable(getter) else None
+
+
+def box_bounds(box: Any) -> Optional[tuple[int, int, int, int]]:  # noqa: UP045
+    """Return the sides of one of KiCad's boxes, or None for one without a size."""
     left, top = int(box.GetX()), int(box.GetY())
     right, bottom = left + int(box.GetWidth()), top + int(box.GetHeight())
     return (left, top, right, bottom) if right > left and bottom > top else None
@@ -347,7 +349,7 @@ def read_copper_facts(
         for item in each(routed, check)
         if int(item.GetLayer()) in names
     )
-    bounds = _bounds(board)
+    bounds = edge_bounds(board)
     return CopperFacts(
         tuple(layers),
         tracks,
