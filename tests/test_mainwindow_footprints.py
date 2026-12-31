@@ -3,7 +3,6 @@
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-import sqlite3
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -261,27 +260,42 @@ def test_a_check_that_fails_shows_in_every_row(checked: CheckedList) -> None:
 
 
 def test_a_new_part_number_that_ends_the_check_shows_in_every_row(
-    checked: CheckedList, monkeypatch: pytest.MonkeyPatch
+    checked: CheckedList,
 ) -> None:
-    """So does one that starts it again. Only its own row is filled with the number."""
+    """The cache is gone when it is asked about the number; the next one starts afresh."""
     checked.set_enabled(True)
     checked.answer()
     checked.hand_over()
-
-    def fails(*_args: Any, **_options: Any) -> None:
-        raise sqlite3.OperationalError("database is locked")
-
-    with monkeypatch.context() as locked:
-        locked.setattr(checked.checks[-1], "refresh", fails)
-        checked.window._apply_lcsc_assignments({"Q2": "C2132"})
+    Path(checked.checks[-1].cache.path).unlink()
+    checked.window._apply_lcsc_assignments({"Q2": "C2286"})
     checked.hand_over()
     assert checked.cells == {"Q1": "Unresolved", "Q2": "Unresolved"}
     assert checked.signs == {"Q1": "‖", "Q2": "‖"}
 
     checked.window._apply_lcsc_assignments({"Q2": "C2132"})
     checked.hand_over()
+    assert checked.cells == {"Q1": "pending", "Q2": "pending"}
+    assert checked.signs == {"Q1": "◷", "Q2": "◷"}
+    checked.answer()
+    checked.hand_over()
     assert checked.cells == {"Q1": "180°", "Q2": "180°"}
     assert checked.signs == {"Q1": "✓", "Q2": "✓"}
+
+
+def test_a_run_that_ends_the_check_shows_in_every_row(checked: CheckedList) -> None:
+    """The cache is gone when Generate asks it about a number assigned in KiCad."""
+    checked.set_enabled(True)
+    checked.answer()
+    checked.hand_over()
+    Path(checked.checks[-1].cache.path).unlink()
+    window = checked.window
+    _first, second = window.pcbnew.GetBoard().GetFootprints()
+    second.field.text = "C2286"
+    with pytest.raises(RuntimeError, match="can't run: no such table"):
+        window.session.footprints.gather()
+    checked.hand_over()
+    assert checked.cells == {"Q1": "Unresolved", "Q2": "Unresolved"}
+    assert checked.signs == {"Q1": "‖", "Q2": "‖"}
 
 
 def test_a_size_that_cannot_be_saved_is_logged(

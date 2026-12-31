@@ -14,6 +14,7 @@ from jlcfootprint.cache import Cache
 from jlcfootprint.controller import Comparison, FootprintCheck
 from jlcfootprint.easyeda_client import FOOTPRINT, SYMBOL
 from jlcfootprint.kicad_adapter import BoardPart
+from jlcfootprint.resolver import SKIPPED_PADS_NOTE
 from jlcfootprint.verdicts import FAILED, PENDING, VerdictStore
 
 from .jlcfootprint_fetch_support import (
@@ -657,6 +658,28 @@ def test_a_second_fetch_that_brings_nothing_costs_nothing_that_was_known(
     assert "no data for" not in caplog.text
     assert (session.check.waiting, session.check.anew) == ({}, set())
     assert session.check.cache.needs("C2286") == set()
+
+
+@pytest.mark.parametrize("left", [0, 2], ids=["none readable", "some readable"])
+def test_a_new_footprint_with_unreadable_pads_replaces_the_one_known(
+    session, caplog, left
+):
+    """It is what JLC places now, so the part must not go by the one from before."""
+    q1 = sot23("Q1")
+    session.check.refresh([q1])
+    session.check.worker.run_pending()
+    record = recorded("C2132")
+    unread = len(record.pads) - left
+    session.client.records["C2132"] = replace(
+        record, pads=record.pads[:left], skipped_pads=unread
+    )
+    session.check.fetch_again(["C2132"])
+    session.check.worker.run_pending()
+    found = verdict(session, q1)
+    assert (found.status, found.rotation) == ("unknown", None)
+    assert found.notes == SKIPPED_PADS_NOTE
+    assert "still counts" not in caplog.text
+    assert (session.check.waiting, session.check.anew) == ({}, set())
 
 
 def test_a_part_does_not_go_by_a_footprint_that_is_no_longer_its_own(session):

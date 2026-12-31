@@ -358,11 +358,9 @@ class Footprints:
     def gather(self) -> None:
         """Take the board as it is now, and ask EasyEDA again for what it failed to give.
 
-        The view hears of every part, since some can be judged at once now. Raise
-        RuntimeError when the check can't run.
+        Raise RuntimeError when the check can't run.
         """
         self._require(self.session.read_board(), retry=True)
-        self.session.notifier.footprints_checked(tuple(self._listed))
 
     def waiting(self) -> Waiting:
         """Return which parts the CPL places still wait for JLC's footprint.
@@ -388,10 +386,15 @@ class Footprints:
     def _require(
         self, board: BoardSnapshot, *, retry: bool = False
     ) -> dict[str, BoardPart]:
-        """Follow the board, or say how to generate without the check."""
+        """Follow the board, or say how to generate without the check.
+
+        The view hears of every part: some can be judged at once now, or none can
+        any more.
+        """
         try:
             return self._follow(board, retry=retry)
         except Exception as error:
             self._fail(error)
-            self.session.notifier.footprints_checked(tuple(self._listed))
             raise RuntimeError(self._cannot_run()) from error
+        finally:
+            self.session.notifier.footprints_checked(tuple(self._listed))
