@@ -352,7 +352,7 @@ def _painted(
     dc.SetBackground(wx.Brush(wx.Colour(*BARE)))
     dc.Clear()
     draw = type(ui.dialog).__init__.__globals__["draw"]
-    draw(dc, canvas.overlay().shapes, colours or COLOURS)
+    draw(dc, canvas.overlay().shapes, colours or COLOURS, canvas.jlc_colour)
     dc.SelectObject(wx.NullBitmap)
     image = bitmap.ConvertToImage()
     at = (round(x), round(y))
@@ -638,6 +638,44 @@ def test_the_marks_are_explained_in_full(
         assert dialog.canvas.GetSize().height == below
 
     opened(check)
+
+
+@pytest.mark.parametrize(
+    ("kept", "colour"),
+    [
+        ("#3264c8", (50, 100, 200)),
+        *((none, (77, 255, 136)) for none in (None, "", "green", "#12", [1, 2, 3], 5)),
+    ],
+)
+def test_the_user_picks_the_colour_of_jlcs_shapes(
+    opened: Callable[..., None], kept: Any, colour: tuple[int, ...]
+) -> None:
+    """Green on red is hard to tell apart for some; the next part has the same colour."""
+    settings = {"jlcfootprint": {"jlc_colour": kept}}
+
+    def check(ui: SimpleNamespace) -> None:
+        wx, dialog = ui.wx, ui.dialog
+        pad = next(
+            each for each in _shown(ui) if (each.role, each.layer) == ("pad", "jlc")
+        )
+        side = pad.at[0], pad.at[1] + (pad.at[3] - pad.at[1]) * 0.3
+        if side[1] == pad.at[1]:
+            side = pad.at[0], pad.at[1] + (pad.at[5] - pad.at[1]) * 0.3
+        assert tuple(dialog.colour_picker.GetColour())[:3] == colour
+        assert _is_near(_painted(ui, *side), colour)
+        assert settings["jlcfootprint"]["jlc_colour"] == kept, "nothing is picked yet"
+
+        orange = wx.Colour(255, 160, 0)
+        dialog.colour_picker.SetColour(orange)
+        dialog.colour_picker.ProcessEvent(
+            wx.ColourPickerEvent(
+                dialog.colour_picker, dialog.colour_picker.GetId(), orange
+            )
+        )
+        assert _is_near(_painted(ui, *side), (255, 160, 0))
+        assert settings["jlcfootprint"]["jlc_colour"].lower() == "#ffa000"
+
+    opened(check, settings)
 
 
 @pytest.mark.parametrize("kept", [None, [1000, 600], [1, 1], ["wide", 3], [10**9, 5]])

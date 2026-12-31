@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
+import re
 from typing import TYPE_CHECKING, Any, Optional
 
 # pyright: reportMissingImports=false, reportMissingModuleSource=false
@@ -54,7 +55,7 @@ _LAYER_NAMES = {
     JLC_UNTURNED: "JLC's pads, not turned",
     OUTLINES: "Part outlines (JLC's dashed)",
 }
-_JLC_COLOUR = (77, 255, 136)
+_JLC_COLOUR = "#4dff88"  # until the user picks another one
 _UNTURNED = (150, 150, 150)
 # JLC's own preview marks pin 1 in magenta as well.
 _JLC_PIN_1 = (255, 43, 255)
@@ -66,7 +67,13 @@ _FILL_COVERS = 46  # inside JLC's pads
 _DASHES = [2, 1]  # in widths of the line
 
 
-def _colour(shape: Shape, colours: Mapping[str, Sequence[int]]) -> Any:
+def _saved_colour(value: Any) -> Any:
+    """Return the colour the user picked for JLC's shapes, else the usual one."""
+    is_colour = isinstance(value, str) and re.fullmatch("#[0-9a-fA-F]{6}", value)
+    return wx.Colour(value if is_colour else _JLC_COLOUR)
+
+
+def _colour(shape: Shape, colours: Mapping[str, Sequence[int]], jlc: Any) -> Any:
     """Return the colour of a shape, on the background of KiCad's editor."""
     if shape.role in BOARD_ROLES or shape.role == "grid":
         red, green, blue, covers = colours[
@@ -78,16 +85,16 @@ def _colour(shape: Shape, colours: Mapping[str, Sequence[int]]) -> Any:
         return wx.Colour(*(0, 0, 0) if is_light else (255, 255, 255))
     if shape.role == "pin1":
         return wx.Colour(*_JLC_PIN_1)
-    return wx.Colour(*_UNTURNED if shape.layer == JLC_UNTURNED else _JLC_COLOUR)
+    return wx.Colour(*_UNTURNED) if shape.layer == JLC_UNTURNED else jlc
 
 
 def draw(
-    dc: Any, shapes: Iterable[Shape], colours: Mapping[str, Sequence[int]]
+    dc: Any, shapes: Iterable[Shape], colours: Mapping[str, Sequence[int]], jlc: Any
 ) -> None:
-    """Draw the shapes of an overlay in the colours of KiCad's layers."""
+    """Draw the shapes of an overlay in the colours of KiCad's layers, and JLC's in its own."""
     graphics = wx.GraphicsContext.Create(dc)
     for shape in shapes:
-        colour = _colour(shape, colours)
+        colour = _colour(shape, colours, jlc)
         if shape.rim:
             below = "edge" if shape.role == "hole" else "background"
             rim = wx.Colour(*colours[below])
@@ -139,8 +146,10 @@ class OverlayCanvas(wx.Panel):
         parent: Any,
         detail: PartDetail,
         look: Callable[[BoardPart, float], PartView],
+        jlc_colour: Any,
     ) -> None:
         wx.Panel.__init__(self, parent, style=wx.BORDER_THEME)
+        self.jlc_colour = jlc_colour
         self._look = look
         self._reach = 0.0  # how far around the part the board has been read, in mm
         self.show(detail)
@@ -179,7 +188,7 @@ class OverlayCanvas(wx.Panel):
         dc = wx.AutoBufferedPaintDC(self)
         dc.SetBackground(wx.Brush(wx.Colour(*self.view.colours["background"])))
         dc.Clear()
-        draw(dc, self.overlay().shapes, self.view.colours)
+        draw(dc, self.overlay().shapes, self.view.colours, self.jlc_colour)
 
     def _resized(self, event: Any) -> None:
         self.Refresh()
@@ -190,7 +199,8 @@ class FootprintDetailsDialog(wx.Dialog):
     """How one part lies on JLC's footprint, why, and what the user makes of it.
 
     ``read`` returns the part as it is now, None once it can't be told. ``log``
-    takes what an action has to say. The size is kept in ``settings``.
+    takes what an action has to say. The size and the colour of JLC's shapes are kept in
+    ``settings``.
     """
 
     def __init__(
@@ -218,7 +228,9 @@ class FootprintDetailsDialog(wx.Dialog):
         self._failure = ""  # what to say while the last action has not worked
 
         self.summary = wx.StaticText(self)
-        self.canvas = OverlayCanvas(self, detail, footprints.view)
+        kept = self._settings.setdefault("jlcfootprint", {})
+        colour = _saved_colour(kept.get("jlc_colour"))
+        self.canvas = OverlayCanvas(self, detail, footprints.view, colour)
         self.legend = wx.StaticText(self)
         self.facts_panel = wx.ScrolledWindow(self, style=wx.VSCROLL)
         self.facts_panel.SetScrollRate(0, 10)
@@ -228,8 +240,7 @@ class FootprintDetailsDialog(wx.Dialog):
         self.facts_panel.SetMinSize(HighResWxSize(self, wx.Size(470, -1)))
         self.SetSizer(self._arranged(self._layer_row(), self._rotation_box()))
         self._show()
-        size = self._settings.setdefault("jlcfootprint", {}).get("details_size")
-        restore_size(self, size, SIZE, SMALLEST)
+        restore_size(self, kept.get("details_size"), SIZE, SMALLEST)
         self.CentreOnParent()
         self.Bind(wx.EVT_SIZE, self._resized)
         self.canvas.Bind(wx.EVT_SIZE, self._show_legend)
@@ -314,7 +325,7 @@ class FootprintDetailsDialog(wx.Dialog):
     # What the user can do
 
     def _layer_row(self) -> Any:
-        """Return the checkboxes that show and hide the layers of the drawing."""
+        """Return the checkboxes for the layers of the drawing, and JLC's colour."""
         row = wx.FlexGridSizer(cols=2, vgap=3, hgap=2 * BORDER)
         self.layer_boxes = {}
         for layer in LAYERS:
@@ -329,8 +340,26 @@ class FootprintDetailsDialog(wx.Dialog):
 
             box.Bind(wx.EVT_CHECKBOX, switch)
             self.layer_boxes[layer] = box
-            row.Add(box)
+            row.Add(box, 0, wx.ALIGN_CENTER_VERTICAL)
+        self.colour_picker = wx.ColourPickerCtrl(self, colour=self.canvas.jlc_colour)
+        self.colour_picker.SetToolTip(
+            f"The colour of JLC's pads and outline. At first it is {_JLC_COLOUR}."
+        )
+        self.colour_picker.Bind(wx.EVT_COLOURPICKER_CHANGED, self._colour_picked)
+        colour = wx.BoxSizer(wx.HORIZONTAL)
+        name = wx.StaticText(self, label="JLC's colour:")
+        colour.Add(name, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 5)
+        colour.Add(self.colour_picker, 0, wx.ALIGN_CENTER_VERTICAL)
+        row.Add(colour, 0, wx.ALIGN_CENTER_VERTICAL)
         return row
+
+    def _colour_picked(self, event: Any) -> None:
+        """Draw JLC's shapes in another colour from now on, on every part."""
+        self.canvas.jlc_colour = event.GetColour()
+        self._settings["jlcfootprint"]["jlc_colour"] = event.GetColour().GetAsString(
+            wx.C2S_HTML_SYNTAX
+        )
+        self.canvas.Refresh()
 
     def _rotation_box(self) -> Any:
         """Return the controls that set the user's own rotation."""

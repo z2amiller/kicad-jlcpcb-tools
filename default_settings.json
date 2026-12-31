@@ -31,7 +31,8 @@
   "jlcfootprint": {
     "details_size": null,
     "enabled": false,
-    "exact_origin": false
+    "exact_origin": false,
+    "jlc_colour": null
   },
   "library": {
     "data_path": "",
