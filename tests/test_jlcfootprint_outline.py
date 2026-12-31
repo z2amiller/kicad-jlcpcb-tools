@@ -4,7 +4,8 @@ import math
 
 import pytest
 
-from jlcfootprint.outline import drawn_line, outline_box
+from jlcfootprint.geometry import Pad
+from jlcfootprint.outline import drawn_line, outline_box, part_box
 
 
 def test_a_line_and_a_polygon_keep_their_points() -> None:
@@ -56,6 +57,17 @@ def test_an_arc_that_ends_where_it_starts_is_a_circle() -> None:
     """KiCad's round diode bridge has its body drawn as one."""
     line = drawn_line("arc", ((-2.0, 2.5), (7.0, 2.5), (-2.0, 2.5)))
     assert outline_box([line]) == pytest.approx((-2.0, -2.0, 7.0, 7.0))
+
+
+def test_a_closed_shape_that_touches_a_pads_middle_is_no_lead() -> None:
+    """KiCad's round tantalum capacitor has a pad's middle on the edge of its body."""
+    pad = Pad("2", 5.0, 0.0, 1.6, 1.6)
+    circle = drawn_line("circle", ((2.5, 0.0), (5.0, 0.0)))
+    square = drawn_line("polygon", ((5.0, 0.0), (5.0, 2.0), (3.0, 2.0), (3.0, 0.0)))
+    lead = drawn_line("line", ((9.0, 0.0), (5.0, 0.0)))
+    for body in (circle, square):
+        assert part_box((body,), [pad]) == outline_box([body])
+        assert part_box((body, lead), [pad]) is None
 
 
 def test_an_arc_without_a_bend_is_a_line() -> None:

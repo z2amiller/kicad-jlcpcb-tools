@@ -80,6 +80,20 @@ class PartDetail:
         )
 
     @property
+    def body_size(self) -> Optional[tuple[float, float]]:
+        """Return the width and height of ``body``, None if not all of it can be read.
+
+        They are those at the nearest quarter turn, as a box around a part that lies
+        between two of them is larger than the part.
+        """
+        marks = self.comparison.marks
+        box = outline_box(self.comparison.body)
+        if box is None or marks is None or not marks.is_body_whole:
+            return None
+        width, height = box[2] - box[0], box[3] - box[1]
+        return (height, width) if round(self.turn / 90) % 2 else (width, height)
+
+    @property
     def is_origin_sure(self) -> bool:
         """Return False where the pads lie on each other by a pad without a known middle."""
         return not self.is_aligned or self.comparison.solved.origin is not None
@@ -167,7 +181,12 @@ def your_facts(detail: PartDetail) -> Facts:
         ("Origin", _from_the_middle(part, KICAD_ORIGIN)),
         ("Side", "bottom, drawn as seen from there" if part.is_bottom else "top"),
         ("Courtyard", _box_size(part.courtyard)),
-        ("Part outline", _box_size(outline_box(part.outline))),
+        (
+            "Part outline",
+            "not measured, as it has the leads in it"
+            if part.outline and part.outline_box is None
+            else _box_size(part.outline_box),
+        ),
     ]
 
 
@@ -199,7 +218,12 @@ def jlc_facts(detail: PartDetail) -> Facts:
             if detail.is_origin_sure
             else "not known",
         ),
-        ("Part outline", _box_size(outline_box(known.body))),
+        (
+            "Part outline",
+            _box_size(outline_box(known.body))
+            if known.marks is None or known.marks.is_body_whole
+            else "not measured, as not all of it can be read",
+        ),
         ("EasyEDA ID", record.puuid),
         fetched,
     ]
@@ -311,13 +335,13 @@ def _from_the_middle(part: BoardPart, origin: Point) -> str:
 
 def _against_yours(detail: PartDetail) -> str:
     """Say how large JLC's outline is beside yours, "" where there is one alone."""
-    yours, theirs = outline_box(detail.part.outline), outline_box(detail.body)
+    yours, theirs = detail.part.outline_box, detail.body_size
     if yours is None or theirs is None:
         return ""
-    sides = [(yours[axis + 2] - yours[axis], axis) for axis in (0, 1)]
-    if not all(length for length, _ in sides):
+    sizes = yours[2] - yours[0], yours[3] - yours[1]
+    if not all(sizes):
         return ""
-    wide, high = ((theirs[axis + 2] - theirs[axis]) / length for length, axis in sides)
+    wide, high = (their / your for their, your in zip(theirs, sizes))
     return f"{wide:.0%} as wide as yours and {high:.0%} as high"
 
 

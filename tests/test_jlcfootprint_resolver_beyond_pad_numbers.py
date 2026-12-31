@@ -32,7 +32,7 @@ D1_PINS = [SymbolPin("1", "K"), SymbolPin("2", "A")]
 NUMBERED = [SymbolPin("1", "1"), SymbolPin("2", "2")]
 
 
-def resolve_library(library, footprint, lcsc, functions=None, marks=True):
+def resolve_library(library, footprint, lcsc, functions=None, marks=True, outline=None):
     """Resolve a KiCad library footprint against a Pro-recorded part, drawings included."""
     record = pro_record(lcsc)
     pads, courtyard = library_footprint(library, footprint)
@@ -49,6 +49,7 @@ def resolve_library(library, footprint, lcsc, functions=None, marks=True):
         if marks
         else None,
         kicad_courtyard=courtyard,
+        kicad_outline=outline,
     )
 
 

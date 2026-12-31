@@ -77,6 +77,15 @@ def _placement(verdict, rule=None):
             ["Turned 180° to match JLC's footprint.", "Pad 3 is 0.2 mm off."],
         ),
         (
+            replace(GREEN, size_off=-0.2, notes="JLC's part is 1.6 x 0.8 mm"),
+            None,
+            CAUTION,
+            [
+                "Turned 180° to match JLC's footprint.",
+                "JLC's part is 1.6 x 0.8 mm.",
+            ],
+        ),
+        (
             replace(GREEN, body_excess_mm=1.5),
             None,
             CAUTION,

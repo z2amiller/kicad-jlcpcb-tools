@@ -225,6 +225,16 @@ def test_a_part_left_to_the_rules_has_a_reason(verdict, problem):
             {"status": "yellow", "polarity_light": "yellow", "body_excess_mm": 1.0},
             "JLC's pin-1 marker will sit on the other terminal",
         ),
+        (
+            {"status": "yellow", "polarity_light": "yellow", "size_off": 0.5},
+            "JLC's pin-1 marker will sit on the other terminal",
+        ),
+        ({"size_off": -0.2}, "JLC's part is smaller than your footprint is drawn for"),
+        (
+            {"size_off": 0.53, "body_excess_mm": 0.9},
+            "JLC's part is larger than your footprint is drawn for",
+        ),
+        ({"size_off": 0.53, "override_rotation": 0}, ""),
         ({"body_excess_mm": 1.25}, "JLC's body is 1.25 mm larger than the courtyard"),
         ({"status": "yellow"}, "it fits JLC's footprint, but not in every way"),
         ({"status": "yellow", "override_rotation": 0}, ""),

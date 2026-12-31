@@ -490,7 +490,7 @@ The setting **Use JLC footprint data for rotations** turns the parts by a compar
   | Sign | Meaning |
   | --- | --- |
   | red ✗ | JLCPCB's footprint does not fit yours, or its drawings contradict each other |
-  | amber ! | The part is turned to match, but have a look: the fit has a flaw, or your correction rule for that LCSC number says something else |
+  | amber ! | The part is turned to match, but have a look: the fit has a flaw, JLCPCB's part is smaller or larger than your footprint is drawn for, or your correction rule for that LCSC number says something else |
   | grey ? | The comparison can't tell how the part is turned |
   | grey ‖ | JLCPCB's footprint could not be fetched |
   | grey ◷ | JLCPCB's footprint has not arrived yet |

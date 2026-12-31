@@ -12,9 +12,9 @@ rotation, footprint name and value, its pads (footprint frame, bottom parts
 mirrored back, pad rotation modulo 180), its courtyard box and the lines on its
 fabrication layer, in whatever order, must equal the
 validator's reading of the file and give the same verdict key; where a
-recorded EasyEDA response exists the resolver, given each reading's own pads
-and courtyard, must return the same status, fit, rotation and package origin
-from both, the origin to 1 nanometre, because the origin is read out of the
+recorded EasyEDA response exists the resolver, given each reading's own pads,
+courtyard and lines, must return the same status, fit, rotation, difference in
+size and package origin from both, the origin to 1 nanometre, because the origin is read out of the
 same frame the pads are.  ``--pro-fixtures`` reads the parts from the Pro
 recordings instead, which is how a board whose parts have no classic recording
 reaches the resolver.  Exits 1 on any difference, and on a reference either
@@ -46,7 +46,7 @@ if str(ROOT) not in sys.path:
 from jlcfootprint.boardfile import footprint_pads, parse_kicad_pcb  # noqa: E402
 from jlcfootprint.geometry import Pad, mirror_box, mirror_y  # noqa: E402
 from jlcfootprint.kicad_adapter import BoardPart, board_part  # noqa: E402
-from jlcfootprint.outline import Line, Outline  # noqa: E402
+from jlcfootprint.outline import Line, Outline, part_box  # noqa: E402
 from jlcfootprint.resolver import Verdict  # noqa: E402
 from jlcfootprint.resolving import resolve_record  # noqa: E402
 from jlcfootprint.verdicts import verdict_key  # noqa: E402
@@ -237,12 +237,16 @@ def compare(
         if record is None or record.status != "ok":
             continue
         result.resolved += 1
-        from_file = resolve_record(pads, fp.footprint_name, record, courtyard)
-        from_live = resolve_record(
-            part.pads, part.footprint_name, record, part.courtyard
+        from_file = resolve_record(
+            pads, fp.footprint_name, record, courtyard, part_box(outline, pads)
         )
-        file_verdict = (from_file.status, from_file.rotation, from_file.fit)
-        live_verdict = (from_live.status, from_live.rotation, from_live.fit)
+        from_live = resolve_record(
+            part.pads, part.footprint_name, record, part.courtyard, part.outline_box
+        )
+        file_verdict, live_verdict = (
+            (verdict.status, verdict.rotation, verdict.fit, verdict.size_off)
+            for verdict in (from_file, from_live)
+        )
         if file_verdict != live_verdict:
             result.verdict_differences += 1
             result.lines.append(

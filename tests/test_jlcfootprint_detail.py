@@ -25,6 +25,9 @@ from .jlcfootprint_detail_support import look_closer
 from .jlcfootprint_fetch_support import led, sod323, sot23, two_pads
 from .jlcfootprint_support import recorded
 
+# A SOT-23's body.
+BOX = ((-0.65, -1.45), (0.65, -1.45), (0.65, 1.45), (-0.65, 1.45))
+
 
 @pytest.fixture
 def details(tmp_path: Path) -> Callable[..., Any]:
@@ -103,8 +106,7 @@ def test_the_facts_name_both_footprints(
 ) -> None:
     """The board's, EasyEDA's, and how the two compare."""
     monkeypatch.setattr(time, "localtime", time.gmtime)
-    box = ((-0.65, -1.45), (0.65, -1.45), (0.65, 1.45), (-0.65, 1.45))
-    detail = details(replace(sot23("Q1"), outline=(box,)), recorded("C2132"))
+    detail = details(replace(sot23("Q1"), outline=(BOX,)), recorded("C2132"))
     assert your_facts(detail) == [
         ("Footprint", "Package_TO_SOT_SMD:SOT-23"),
         ("Pads", "3"),
@@ -146,6 +148,10 @@ def test_the_outlines_are_compared_as_they_are_drawn(
     assert upright == "80% as wide as yours and 292% as high"
     turned = dict(comparison_facts(details(part, record, turn=90)))["JLC's outline"]
     assert turned == "146% as wide as yours and 160% as high"
+    # A box around it would be wider and higher here than the part is.
+    for turn, same in ((30, upright), (60, turned)):
+        found = dict(comparison_facts(details(part, record, turn=turn)))
+        assert found["JLC's outline"] == same
 
 
 @pytest.mark.parametrize("outline", [(), (((0.0, 0.0), (1.0, 0.0)),)])
@@ -158,6 +164,26 @@ def test_without_two_outlines_nothing_is_compared(
     bare = replace(detail, comparison=detail.comparison._replace(body=()))
     assert dict(jlc_facts(bare))["Part outline"] == "none"
     assert "JLC's outline" not in dict(comparison_facts(bare))
+
+
+def test_an_outline_that_is_not_the_part_alone_gives_no_size(
+    details: Callable[..., Any],
+) -> None:
+    """Leads drawn on yours widen it, and a body read in part is larger than its box."""
+    part, record = replace(sot23("Q1"), outline=(BOX,)), recorded("C2132")
+    pad = part.pads[0]
+    leaded = details(
+        replace(part, outline=(BOX, ((-3.0, 0.0), (pad.x, pad.y)))), record
+    )
+    assert dict(your_facts(leaded))["Part outline"].startswith("not measured")
+    assert "JLC's outline" not in dict(comparison_facts(leaded))
+    whole = details(part, record)
+    marks = replace(whole.comparison.marks, is_body_whole=False)
+    partly = replace(whole, comparison=whole.comparison._replace(marks=marks))
+    for body in (partly.comparison.body, ()):
+        known = replace(partly, comparison=partly.comparison._replace(body=body))
+        assert dict(jlc_facts(known))["Part outline"].startswith("not measured")
+        assert "JLC's outline" not in dict(comparison_facts(known))
 
 
 def test_where_your_origin_lies(details: Callable[..., Any]) -> None:

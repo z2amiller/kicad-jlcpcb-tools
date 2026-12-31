@@ -496,6 +496,18 @@ def test_an_edited_courtyard_is_judged_again(session):
     assert verdict(session, tight).body_excess_mm > 0
 
 
+def test_an_edited_outline_is_judged_again(session):
+    """So does the size caveat follow the fabrication layer, for the list and the details."""
+    session.check.cache.store(recorded("C2132"))
+    right = replace(sot23("Q1"), outline=(((-0.65, -1.45), (0.65, 1.45)),))
+    small = replace(right, outline=(((-0.4, -1.0), (0.4, 1.0)),))
+    session.check.refresh([right])
+    assert verdict(session, right).size_off is None
+    session.check.refresh([small])
+    assert verdict(session, small).size_off == pytest.approx(0.46)
+    assert session.check.compare(small).solved.size_off == pytest.approx(0.46)
+
+
 def test_swapped_pin_functions_turn_the_part_round(session):
     """Two diodes on the same pads with K and A swapped are 180 degrees apart."""
     first, second = sod323("D4", "KA"), sod323("D5", "AK")

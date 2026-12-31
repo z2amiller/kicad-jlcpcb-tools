@@ -96,6 +96,11 @@ SETTLED = "your correction rule for the part number turned it 180°"
             "INFO",
             "JLC's pin-1 marker will sit on the other terminal",
         ),
+        (
+            placed(verdict("green", rotation=0, size_off=-0.2)),
+            "INFO",
+            "JLC's part is smaller than your footprint is drawn for",
+        ),
     ],
 )
 def test_a_group_is_as_serious_as_what_a_wrong_angle_could_cost(

@@ -185,6 +185,24 @@ def test_the_details_have_the_outline_of_each_part(checking: SimpleNamespace) ->
     assert session.footprints.detail(second.key, ()).part.outline == ()
 
 
+def test_a_part_of_another_size_has_a_remark(checking: SimpleNamespace) -> None:
+    """Its turn stands, and one the user sets ends the remark."""
+    part = checking.part(sot23("Q1"))
+    session = checking.session(part)
+    corners = ((-500_000, -1_000_000), (500_000, 1_000_000))
+    shape = checking.app.api.OutlineShape("line", corners)
+    session.backend.fabrication = {part.key: (shape,)}
+    _refresh(session)
+    checking.answer()
+    glyph, text = _sign(checking, session, "Q1")
+    assert glyph == "!"
+    assert session.footprints.text("Q1") == "180°"
+    remark = "JLC's part is 1.6 x 2.92 mm, your footprint is drawn for 1 x 2 mm."
+    assert remark in text
+    assert session.footprints.set_override("Q1", 180, "").messages is not None
+    assert _sign(checking, session, "Q1")[0] == "✓"
+
+
 def test_a_part_gone_from_the_board_has_no_details(checking: SimpleNamespace) -> None:
     """The list still has it until it is filled again."""
     session = checking.session(checking.part(sot23("Q1")))

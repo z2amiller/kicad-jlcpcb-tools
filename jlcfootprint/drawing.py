@@ -44,6 +44,8 @@ _CLASSIC_MARK_LAYERS = {"3": "silk", "12": "document"}
 # The component body outline: Pro layer 48 (COMPONENT_SHAPE), classic layer 99.
 _PRO_BODY_LAYER = 48
 _CLASSIC_BODY_LAYER = "99"
+# Where the classic shapes that draw lines have their layer, counted from their kind.
+_CLASSIC_LAYER_FIELDS = {"SOLIDREGION": 1, "TRACK": 2, "ARC": 2, "CIRCLE": 5, "RECT": 5}
 
 # A bar is a filled rectangle at least this many times longer than wide, or a
 # two-point stroke.
@@ -382,8 +384,10 @@ def footprint_edges(shapes: list[Any]) -> list[Segment]:
     return _footprint_primitives(shapes)[1]
 
 
-def _body_lines(shapes: list[Any]) -> list[list[Point]]:
+def _body_lines(shapes: list[Any]) -> tuple[list[list[Point]], bool]:
     """Return the body-outline records as lines in the drawing's own units.
+
+    The second value says whether these lines are the whole body.
 
     Only straight outlines are read: a Pro ``POLY`` or ``FILL`` whose points are
     straight segments (:func:`jlcfootprint.easyeda_parse.pro_points_straight`), a
@@ -397,28 +401,38 @@ def _body_lines(shapes: list[Any]) -> list[list[Point]]:
         for record in _pro_records(shapes):
             if len(record) < 5 or record[4] != _PRO_BODY_LAYER:
                 continue
+            rings = [None]
             if record[0] == "POLY" and len(record) > 6:
-                points = record[6]
+                rings = [record[6]]
             elif record[0] == "FILL" and len(record) > 7:
-                rings = record[7] if isinstance(record[7], list) else []
-                points = rings[0] if rings and isinstance(rings[0], list) else rings
-            else:
+                drawn = record[7]
+                nested = (
+                    isinstance(drawn, list) and drawn and isinstance(drawn[0], list)
+                )
+                rings = drawn if nested else [drawn]
+            lines.extend(
+                _points(_numbers(ring)) if pro_points_straight(ring) else []
+                for ring in rings
+            )
+    else:
+        for shape in shapes:
+            parts = _classic_fields(shape) if isinstance(shape, str) else [""]
+            layer = _CLASSIC_LAYER_FIELDS.get(parts[0], len(parts))
+            if parts[layer : layer + 1] != [_CLASSIC_BODY_LAYER]:
                 continue
-            if pro_points_straight(points):
-                lines.append(_points(_numbers(points)))
-        return [line for line in lines if len(line) > 1]
-    for shape in shapes:
-        if not isinstance(shape, str) or not shape.startswith("SOLIDREGION~"):
-            continue
-        parts = _classic_fields(shape)
-        if len(parts) < 4 or parts[1] != _CLASSIC_BODY_LAYER:
-            continue
-        lines.append(_points(_classic_path_numbers(parts[3]) or []))
-    return [line for line in lines if len(line) > 1]
+            path = parts[3] if parts[0] == "SOLIDREGION" and len(parts) > 3 else ""
+            lines.append(_points(_classic_path_numbers(path) or []))
+    read = [line for line in lines if len(line) > 1]
+    return read, len(read) == len(lines)
 
 
 def _points(numbers: list[float]) -> list[Point]:
-    """Return x/y pairs as points, the first one again at the end of an open line."""
+    """Return x/y pairs as points, the first one again at the end of an open line.
+
+    There are none if a number is infinite or not a number, which JSON can bring.
+    """
+    if not all(map(math.isfinite, numbers)):
+        return []
     points = list(zip(numbers[0::2], numbers[1::2]))
     return points if points[:1] == points[-1:] else [*points, points[0]]
 
@@ -436,7 +450,7 @@ def footprint_body(
     KiCad's Y-down sense, like the pads that
     :func:`jlcfootprint.geometry.easyeda_pads_to_mm` produces.
     """
-    lines = _body_lines(shapes)
+    lines, _ = _body_lines(shapes)
     if not lines:
         return ()
     if is_pro(shapes):
@@ -714,4 +728,5 @@ def drawing_marks(
         positive_pin=symbol_positive_pin(symbol_shapes),
         positive_pad=footprint_positive_pad(footprint_shapes),
         body_box=footprint_body_box(footprint_shapes, origin),
+        is_body_whole=_body_lines(footprint_shapes)[1],
     )

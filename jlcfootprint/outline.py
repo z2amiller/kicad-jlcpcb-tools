@@ -8,9 +8,11 @@ its box touches.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 import math
 from typing import Optional
+
+from .geometry import Pad
 
 Point = tuple[float, float]
 Line = tuple[Point, ...]
@@ -21,6 +23,7 @@ Box = tuple[float, float, float, float]
 # outermost points are among the ends of the pieces.
 STEP_DEG = 15
 CURVE_PIECES = 12
+ON_PAD_MM = 0.01  # how near a pad's middle a lead ends
 
 
 def outline_box(outline: Iterable[Line]) -> Optional[Box]:
@@ -30,6 +33,26 @@ def outline_box(outline: Iterable[Line]) -> Optional[Box]:
         return None
     xs, ys = zip(*points)
     return min(xs), min(ys), max(xs), max(ys)
+
+
+def part_box(outline: Outline, pads: Collection[Pad]) -> Optional[Box]:
+    """Return the box around the part in an outline, None where its leads set the size.
+
+    KiCad's axial footprints draw the leads as lines from the body to the middle of
+    their ``pads``.
+    """
+    box = outline_box(outline)
+    body = [
+        line
+        for line in outline
+        if line[0] == line[-1]
+        or not any(
+            math.dist(end, (pad.x, pad.y)) < ON_PAD_MM
+            for end in (line[0], line[-1])
+            for pad in pads
+        )
+    ]
+    return box if box == outline_box(body) else None
 
 
 def drawn_line(kind: str, points: Sequence[Point]) -> Line:
