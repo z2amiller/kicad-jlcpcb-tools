@@ -9,7 +9,7 @@ from typing import Optional
 
 from .controller import Comparison
 from .fit import package_origin
-from .geometry import Pad, named_pads, pad_pitch
+from .geometry import Pad, named_pads, pad_box_centre, pad_pitch
 from .kicad_adapter import BoardPart
 from .presentation import explanation, sentence
 from .report import CplPlacement, some_of
@@ -152,7 +152,7 @@ def your_facts(detail: PartDetail) -> Facts:
         ("Footprint", part.footprint_name),
         *_pad_facts(part.pads),
         ("Pins", _pins(functions.items())),
-        ("Origin", _from_the_middle(detail, KICAD_ORIGIN)),
+        ("Origin", _from_the_middle(part, KICAD_ORIGIN)),
         ("Side", "bottom, drawn as seen from there" if part.is_bottom else "top"),
         ("Courtyard", _box_size(part.courtyard)),
     ]
@@ -179,7 +179,7 @@ def jlc_facts(detail: PartDetail) -> Facts:
         ("Marked +", _marked(known)),
         (
             "Origin",
-            _from_the_middle(detail, detail.origin)
+            _from_the_middle(detail.part, detail.origin)
             if detail.is_origin_sure
             else "not known",
         ),
@@ -269,9 +269,16 @@ def _marked(known: Comparison) -> str:
     return ", ".join(found) or "nothing"
 
 
-def _from_the_middle(detail: PartDetail, origin: Point) -> str:
-    """Say where an origin lies on your footprint."""
-    right, down = (at - middle for at, middle in zip(origin, detail.middle))
+def _from_the_middle(part: BoardPart, origin: Point) -> str:
+    """Say where an origin lies on your footprint, as the drawing shows it.
+
+    That is the footprint's own middle, whatever the part's angle on the board, where
+    the CPL takes the middle of the box around the pads of the turned part.
+    """
+    centre = pad_box_centre(list(part.pads))
+    if centre is None:
+        return "your footprint has no pads"
+    right, down = (at - middle for at, middle in zip(origin, centre))
     moved = []
     if abs(right) >= SAME_PLACE_MM:
         moved.append(f"{abs(right):.2f} mm {'right' if right > 0 else 'left'}")

@@ -90,7 +90,7 @@ def _corners(pad: Pad) -> list[Point]:
 
 def _around(points: Collection[Point]) -> tuple[Point, Point]:
     """Return the centre of all the points, and their extent with the margin."""
-    points = points or [(0.0, 0.0)]
+
     left, top = (min(axis) for axis in zip(*points))
     right, bottom = (max(axis) for axis in zip(*points))
     widened = 1 + 2 * MARGIN
@@ -161,7 +161,7 @@ def overlay(
                 # where the two pads lie on each other.
                 away = pad_geom(pad)[3] * scale / 2 + (GAP + ARM) * density
                 y = y - away if mine else y + away
-                shapes.extend(_cross("plus", layer, (x, y), ARM * density, 0))
+                shapes.extend(_cross("plus", layer, (x, y), ARM * density, 0, density))
     for layer, width in ((JLC, JLC_ORIGIN_WIDTH), (YOURS, 1.0)):
         if layer in shown and layer in origins:
             place, arm = at(*origins[layer]), ORIGIN_ARM * density

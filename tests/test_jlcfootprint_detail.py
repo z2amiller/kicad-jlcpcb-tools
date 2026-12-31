@@ -142,6 +142,24 @@ def test_where_your_origin_lies(details: Callable[..., Any]) -> None:
     )
 
 
+@pytest.mark.parametrize("middle", [(0.0, 0.0), (-0.47, 0.0)])
+def test_an_origin_lies_where_the_drawing_has_it(
+    details: Callable[..., Any], middle: tuple[float, float]
+) -> None:
+    """A part at 45 degrees has another middle on the board, and the same footprint."""
+    detail = replace(details(sot23("Q1"), recorded("C2132")), middle=middle)
+    assert dict(your_facts(detail))["Origin"] == "the middle of your pads"
+    assert dict(jlc_facts(detail))["Origin"] == (
+        "0.10 mm right from the middle of your pads"
+    )
+
+
+def test_a_footprint_without_pads_has_no_middle(details: Callable[..., Any]) -> None:
+    """Such as a logo that has an LCSC number by mistake."""
+    detail = details(replace(sot23("Q1"), pads=()), recorded("C2132"))
+    assert dict(your_facts(detail))["Origin"] == "your footprint has no pads"
+
+
 def test_where_jlcs_origin_lies(details: Callable[..., Any]) -> None:
     """In the directions of the drawing, whose Y points down."""
     detail = details(sod323("D1", "KA"), recorded("C7502694"))

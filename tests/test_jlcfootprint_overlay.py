@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+import math
 from pathlib import Path
 from typing import Any
 
@@ -331,16 +332,42 @@ def test_the_marks_and_their_lines_grow_with_the_density(
     details: Callable[..., Any],
 ) -> None:
     """On a screen of double density they would be half as large otherwise."""
-    detail = details(sot23("Q1"), recorded("C2132"))
+    detail = details(led("D1"), recorded("C2286"))
     once, twice = (
-        [
-            (each.at[2], each.width)
+        {
+            (each.role, each.layer): (
+                each.at[2] if each.kind == "circle" else math.dist(*_in_pairs(each.at)),
+                each.width,
+            )
             for each in overlay(detail, SIZE, SHOWN_AT_FIRST, density).shapes
-            if each.role == "pin1" and each.layer == JLC
-        ]
+            if each.role in ("pin1", "plus", "origin")
+        }
         for density in (1.0, 2.0)
     )
-    assert twice == [(2 * radius, 2 * width) for radius, width in once]
+    assert set(once) == {
+        (role, layer) for role in ("pin1", "plus", "origin") for layer in (YOURS, JLC)
+    }
+    for mark, (size, width) in once.items():
+        # Your pin 1 is a filled dot, whose line is not seen.
+        grown = width if mark == ("pin1", YOURS) else 2 * width
+        assert twice[mark] == pytest.approx((2 * size, grown)), mark
+
+
+def test_an_origin_outside_the_pads_is_in_the_drawing(
+    details: Callable[..., Any],
+) -> None:
+    """Both KiCad's connectors and JLC's packages can have theirs beside the pads."""
+    part = sot23("Q1")
+    aside = replace(part, pads=tuple(pad._replace(x=pad.x + 9) for pad in part.pads))
+    detail = details(part, recorded("C2132"), turn=0)
+    pads = [pad._replace(x=pad.x + 9) for pad in detail.comparison.pads]
+    theirs = replace(
+        detail, middle=(-9.0, 0.0), comparison=detail.comparison._replace(pads=pads)
+    )
+    for each, layer in ((theirs, JLC), (details(aside), YOURS)):
+        x, y = _middle_of(_marks(each, "origin", layer))
+        assert 0 < x < SIZE[0]
+        assert 0 < y < SIZE[1]
 
 
 @pytest.mark.parametrize("size", [(1.0, 1.0), (30.0, 900.0), (4000.0, 3000.0)])
