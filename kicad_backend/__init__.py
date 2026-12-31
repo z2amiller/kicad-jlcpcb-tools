@@ -10,7 +10,7 @@ impedance, DRC and the editor's selection, until later changes move it
 behind the interface.
 """
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any, Optional, Protocol
 
@@ -32,6 +32,7 @@ from .records import (
     NetClassFacts,
     NetClassMembership,
     NetClassSettings,
+    OutlineShape,
     PadRecord,
     VariantDefinition,
     VariantRecord,
@@ -305,6 +306,17 @@ class BoardBackend(BoardOutput, Protocol):
         """
         ...
 
+    def outlines(self, keys: Collection[str]) -> Mapping[str, tuple[OutlineShape, ...]]:
+        """Read what the footprints with these keys have on their fabrication layers.
+
+        A snapshot leaves it out: footprints have more drawn there than on any
+        other layer, and reading it can take half as long again as the rest.
+        A key that the board does not have is left out.
+
+        Raise BoardChanged when no board is open.
+        """
+        ...
+
     def board_view(
         self,
         variant: str,
@@ -421,6 +433,7 @@ __all__ = [
     "NetClassFacts",
     "NetClassMembership",
     "NetClassSettings",
+    "OutlineShape",
     "PadRecord",
     "StaleTarget",
     "Unsupported",

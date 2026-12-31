@@ -156,6 +156,9 @@ class CplPlacement:
             return ""
         if verdict.polarity_light == "yellow":
             return "JLC's pin-1 marker will sit on the other terminal"
+        if verdict.size_off is not None:
+            size = "larger" if verdict.size_off > 0 else "smaller"
+            return f"JLC's part is {size} than your footprint is drawn for"
         if verdict.body_excess_mm is not None:
             return (
                 f"JLC's body is {verdict.body_excess_mm:g} mm larger than the courtyard"

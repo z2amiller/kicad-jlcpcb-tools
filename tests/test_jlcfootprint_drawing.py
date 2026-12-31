@@ -9,6 +9,7 @@ from jlcfootprint.drawing import (
     Segment,
     drawing_marks,
     footprint_bars,
+    footprint_body,
     footprint_body_box,
     footprint_edges,
     footprint_pads,
@@ -258,6 +259,7 @@ def test_body_box_pro_and_classic_agree():
 def test_body_box_absent_or_curved():
     """No layer-48 record, or one drawn with arcs, gives no box; malformed lines are skipped."""
     assert footprint_body_box(TWO_PADS) is None
+    assert footprint_body(TWO_PADS) == ()
     arc = ['["POLY","e4",0,"",48,2,[-10,-10,"L",10,-10,"A",10,10,0,0,1,-10,10],0]']
     assert footprint_body_box(arc) is None
     # A command the reader does not know is not boxed either: its numbers may not be points.
@@ -268,6 +270,65 @@ def test_body_box_absent_or_curved():
     # A body drawn partly with a curve is boxed by its straight records, which can only
     # understate it: the separate arc here is left out.
     assert footprint_body_box(straight + arc) == footprint_body_box(straight)
+
+
+@pytest.mark.parametrize(
+    ("shapes", "whole"),
+    [
+        ([], True),
+        (["POLY"], True),
+        (["POLY", "ARC"], False),
+        (["ARC"], False),
+        (["CIRCLE"], False),
+        (["RINGS"], True),
+        (["RINGS WITH AN ARC"], False),
+        (["INFINITE"], False),
+        (["SOLIDREGION~99~~M 0 0 L 4 0 L 4 2 Z~solid~g1"], True),
+        (["SOLIDREGION~99~~M 0 0 A 2 2 0 0 1 4 0 Z~solid~g1"], False),
+        (["SOLIDREGION~99"], False),
+        (["CIRCLE~4000~3000~5~1~99~g1~0"], False),
+        (["CIRCLE~99~99~99~99~3~g1~0"], True),
+        (["ARC~1~99~~M 0 0 A 2 2 0 0 1 4 0~~g1~0"], False),
+        (["TRACK~1~99~~0 0 4 0~g1~0"], False),
+        (["TRACK~1~3~~99 99 4 0~g1~0", {"no": "text"}], True),
+        (["CIRCLE~99", "RECT"], True),
+    ],
+)
+def test_a_body_read_in_part_says_so(shapes, whole):
+    """Its box may be too small, which only a check for a body too large can live with."""
+    body = '["POLY","e4",0,"",48,2,[%s],0]'
+    pro = {
+        "POLY": body % '-10,-10,"L",10,-10,10,10,-10,10',
+        "ARC": body % '-10,-10,"L",10,-10,"ARC",90,-10,10',
+        "CIRCLE": '["CIRCLE","e4",0,"",48,2,0,0,10]',
+        "RINGS": '["FILL","e4",0,"",48,2,0,[[0,0,"L",1,0,1,1],[0,0,"L",9,0,9,9]]]',
+        "RINGS WITH AN ARC": '["FILL","e4",0,"",48,2,0,[[0,0,"L",1,0,1,1],'
+        '[0,0,"ARC",90,9,9]]]',
+        "INFINITE": body % '-10,-10,"L",1e999,-10,10,10',
+    }
+    drawn = [
+        pro.get(shape, shape) if isinstance(shape, str) else shape for shape in shapes
+    ]
+    assert drawing_marks([], drawn, (0, 0)).is_body_whole is whole
+
+
+def test_a_body_of_several_rings_is_as_large_as_all_of_them():
+    """The first one can be a small part of it."""
+    rings = [[0, 0, "L", 10, 0, 10, 10, 0, 10], [-50, -50, "L", 50, -50, 50, 50]]
+    record = ["FILL", "e4", 0, "", 48, 2, 0, rings]
+    assert footprint_body_box([record]) == pytest.approx((-1.27, -1.27, 1.27, 1.27))
+
+
+def test_the_body_is_drawn_as_a_closed_line():
+    """In millimetres with Y down, whether or not the drawing repeats its first point."""
+    corners = [-100, -50, "L", 100, -50, 100, 50, -100, 50]
+    expected = [(-2.54, 1.27), (2.54, 1.27), (2.54, -1.27), (-2.54, -1.27)]
+    for points in (corners, [*corners, -100, -50]):
+        (line,) = footprint_body([["POLY", "e4", 0, "", 48, 2, points, 0]])
+        assert len(line) == 5
+        assert line[0] == line[-1]
+        for found, at in zip(line, expected):
+            assert found == pytest.approx(at)
 
 
 def test_a_classic_drawing_must_be_given_its_origin():

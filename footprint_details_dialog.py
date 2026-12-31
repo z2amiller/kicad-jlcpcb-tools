@@ -24,6 +24,7 @@ from .jlcfootprint.overlay import (
     JLC,
     JLC_UNTURNED,
     LAYERS,
+    OUTLINES,
     SHOWN_AT_FIRST,
     YOURS,
     Overlay,
@@ -46,9 +47,12 @@ _LAYER_NAMES = {
     YOURS: "Your pads (outlined)",
     JLC: "JLC's pads (filled)",
     JLC_UNTURNED: "JLC's pads, not turned",
+    OUTLINES: "Part outlines (yours dashed, JLC's blue)",
 }
 # JLC's own preview marks pin 1 in magenta as well.
 _JLC_PIN_1 = ((255, 80, 255), (200, 0, 200))
+# What can lie on a pad of JLC's is stronger than those.
+_JLC_MARK = ((0, 150, 255), (0, 80, 230))
 # On a dark and on a light background; everything else has the colour of text.
 _COLOURS = {
     ("grid", ""): ((64, 64, 64), (222, 222, 222)),
@@ -56,8 +60,8 @@ _COLOURS = {
     ("pad", JLC_UNTURNED): ((96, 96, 96), (190, 190, 190)),
     ("pin1", JLC): _JLC_PIN_1,
     ("pin1", JLC_UNTURNED): _JLC_PIN_1,
-    # It can lie on a pad of JLC's, so it is stronger than those.
-    ("origin", JLC): ((0, 150, 255), (0, 80, 230)),
+    ("origin", JLC): _JLC_MARK,
+    ("outline", JLC): _JLC_MARK,
 }
 
 
@@ -69,15 +73,17 @@ def draw(dc: Any, shapes: Iterable[Shape]) -> None:
         colour = text if shades is None else wx.Colour(*shades[0 if on_dark() else 1])
         # A pad of JLC's is filled, and so is the dot on your pin 1.
         filled = (shape.role == "pad") != (shape.layer == YOURS)
-        dc.SetPen(wx.Pen(colour, max(1, round(shape.width))))
+        # Your outline of the part would look like one more of your pads.
+        dashed = (shape.role, shape.layer) == ("outline", YOURS)
+        style = wx.PENSTYLE_SHORT_DASH if dashed else wx.PENSTYLE_SOLID
+        dc.SetPen(wx.Pen(colour, max(1, round(shape.width)), style))
         dc.SetBrush(wx.Brush(colour) if filled else wx.TRANSPARENT_BRUSH)
         at = [round(value) for value in shape.at]
-        if shape.kind == "pad":
-            dc.DrawPolygon([wx.Point(*at[i : i + 2]) for i in range(0, len(at), 2)])
-        elif shape.kind == "circle":
+        if shape.kind == "circle":
             dc.DrawCircle(*at)
-        else:
-            dc.DrawLine(*at)
+            continue
+        points = [wx.Point(*at[i : i + 2]) for i in range(0, len(at), 2)]
+        (dc.DrawPolygon if shape.kind == "pad" else dc.DrawLines)(points)
 
 
 class OverlayCanvas(wx.Panel):
@@ -100,7 +106,7 @@ class OverlayCanvas(wx.Panel):
         return overlay(self.detail, size, self.layers, density)
 
     def show_layer(self, layer: str, shown: bool) -> None:
-        """Show a layer of the pads, or hide it."""
+        """Show a layer of the drawing, or hide it."""
         (self.layers.add if shown else self.layers.discard)(layer)
         self.Refresh()
 
@@ -243,8 +249,8 @@ class FootprintDetailsDialog(wx.Dialog):
     # What the user can do
 
     def _layer_row(self) -> Any:
-        """Return the checkboxes that show and hide the pads."""
-        row = wx.BoxSizer(wx.HORIZONTAL)
+        """Return the checkboxes that show and hide the pads and the outlines."""
+        row = wx.FlexGridSizer(cols=2, vgap=3, hgap=2 * BORDER)
         self.layer_boxes = {}
         for layer in LAYERS:
             box = wx.CheckBox(self, label=_LAYER_NAMES[layer])
@@ -258,7 +264,7 @@ class FootprintDetailsDialog(wx.Dialog):
 
             box.Bind(wx.EVT_CHECKBOX, switch)
             self.layer_boxes[layer] = box
-            row.Add(box, 0, wx.RIGHT, 2 * BORDER)
+            row.Add(box)
         return row
 
     def _rotation_box(self) -> Any:

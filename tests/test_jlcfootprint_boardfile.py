@@ -268,3 +268,38 @@ def test_courtyard_box_covers_lines_rectangles_circles_polygons_and_arcs():
         "\n".join(line for line in bare if "CrtYd" not in line)
     )
     assert plain.courtyard is None
+
+
+OUTLINE_TEXT = """(kicad_pcb (footprint "Lib:Part" (layer "F.Cu") (at 10 20 90)
+  (property "Reference" "C9" (at 0 0) (layer "F.Fab"))
+  (fp_line (start -1 -2) (end 1 -2) (layer "F.Fab"))
+  (fp_rect (start -1.5 -0.5) (end 1.5 0.5) (layer "F.Fab"))
+  (fp_poly (pts (xy 0 2.5) (xy 0.2 2.6) (xy 0 3)) (layer "F.Fab"))
+  (fp_circle (center 0 1) (end 0.5 1) (layer "B.Fab"))
+  (fp_arc (start -1 0) (mid 0 -1) (end 1 0) (layer "F.Fab"))
+  (fp_arc (start 0 0) (end 1 0) (angle 90) (layer "F.Fab"))
+  (fp_curve (pts (xy 0 0) (xy 0 1) (xy 2 1) (xy 2 0)) (layer "F.Fab"))
+  (fp_text user "${REFERENCE}" (at 5 5) (layer "F.Fab"))
+  (fp_line (start -9 -9) (end 9 9) (layer "F.CrtYd"))
+))"""
+
+
+def test_the_outline_is_what_the_fabrication_layers_have():
+    """In the footprint's frame, without the texts and without KiCad 5's kind of arc."""
+    from jlcfootprint.boardfile import parse_kicad_pcb_text
+    from jlcfootprint.outline import outline_box
+
+    (footprint,) = parse_kicad_pcb_text(OUTLINE_TEXT)
+    line, rectangle, polygon, circle, arc, curve = footprint.outline
+    assert line == ((-1.0, -2.0), (1.0, -2.0))
+    assert rectangle == (
+        (-1.5, -0.5),
+        (1.5, -0.5),
+        (1.5, 0.5),
+        (-1.5, 0.5),
+        (-1.5, -0.5),
+    )
+    assert polygon == ((0.0, 2.5), (0.2, 2.6), (0.0, 3.0), (0.0, 2.5))
+    assert outline_box([circle]) == pytest.approx((-0.5, 0.5, 0.5, 1.5))
+    assert outline_box([arc]) == pytest.approx((-1.0, -1.0, 1.0, 0.0))
+    assert (curve[0], curve[-1]) == ((0.0, 0.0), (2.0, 0.0))

@@ -72,6 +72,9 @@ class Part:
     angle: float = 0.0  # degrees
     courtyard: tuple[float, ...] = ()  # x0, y0, x1, y1 of a rectangle, footprint frame
     courtyard_stroke: float = 0.05
+    # shapes on the fabrication layer: an OutlineShape's kind and its points (mm), or
+    # a "rectangle" and two opposite corners
+    outline: tuple[tuple[str, tuple[tuple[float, float], ...]], ...] = ()
     records: tuple[RecordSpec, ...] = ()  # its records for design variants
 
 
@@ -99,6 +102,20 @@ def courtyard_box(part: Part) -> tuple[int, int, int, int]:
     half = round(part.courtyard_stroke * MM / 2)
     xs, ys = [x for x, _ in corners], [y for _, y in corners]
     return min(xs) - half, min(ys) - half, max(xs) + half, max(ys) + half
+
+
+def outline_shapes(records: Any, part: Part) -> tuple[Any, ...]:
+    """Return a top-side part's fabrication shapes as a backend reads them."""
+    shapes = []
+    for kind, points in part.outline:
+        if not points:
+            continue
+        if kind == "rectangle":
+            (x0, y0), (x1, y1) = points
+            kind, points = "polygon", ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+        on_board = tuple(board_point(part, point) for point in points)
+        shapes.append(records.OutlineShape(kind, on_board))
+    return tuple(shapes)
 
 
 def uuid_owner(parts: Sequence[Part], index: int) -> int:
@@ -237,6 +254,9 @@ def fake_board(
         },
         current_variant=variants.current,
     )
+    backend.fabrication = {
+        key: outline_shapes(modules.records, part) for key, part in zip(keys, parts)
+    }
 
     def close() -> None:
         backend.board = None

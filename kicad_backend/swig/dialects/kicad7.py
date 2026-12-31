@@ -49,6 +49,17 @@ class KiCad7(Dialect):
         """Report every footprint fitted: KiCad 7 has no DNP flag."""
         return False
 
+    def polygons_on_board(self, footprint: Any, shape: Any) -> Any:
+        """Turn and move a copy: a polygon's corners stay in the footprint's frame.
+
+        KiCad 7 has the points of every other shape on the board as well.
+        """
+        own = shape.GetPolyShape()
+        polygons = type(own)(own)
+        polygons.Rotate(footprint.GetOrientation())
+        polygons.Move(footprint.GetPosition())
+        return polygons
+
     def check_writable(self, edit: ComponentEdit) -> None:
         """Refuse Reference and Value, which stand apart, and showing a property."""
         super().check_writable(edit)

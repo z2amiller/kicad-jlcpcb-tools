@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS footprint_verdict (
   angular_rms       REAL,
   residual_mm       REAL,
   body_excess_mm    REAL,
+  size_off          REAL,
   origin_dx_mm      REAL,
   origin_dy_mm      REAL,
   override_rotation INTEGER,
@@ -88,6 +89,9 @@ CREATE TABLE IF NOT EXISTS footprint_verdict (
   PRIMARY KEY (lcsc, footprint_hash)
 );
 """
+
+# The columns that a table made by an earlier version lacks, each with its type.
+_ADDED_COLUMNS = (("size_off", "REAL"),)
 
 # What the check says of a part it has no verdict for yet: its data has not
 # arrived, or could not be had, with the reason in ``notes``.  The only row stored
@@ -119,6 +123,8 @@ class StoredVerdict:
     residual_mm: Optional[float] = None
     # How far the JLC body overhangs the KiCad courtyard, in mm.
     body_excess_mm: Optional[float] = None
+    # How much larger JLC's part is than the footprint is drawn for, below 0 for smaller.
+    size_off: Optional[float] = None
     # JLC's package origin in the KiCad footprint frame, NULL without one.
     origin_dx_mm: Optional[float] = None
     origin_dy_mm: Optional[float] = None
@@ -185,6 +191,20 @@ class StoredVerdict:
 _COLUMNS = tuple(field.name for field in fields(StoredVerdict))
 
 
+def _add_missing_columns(con: sqlite3.Connection) -> None:
+    """Widen a table that an earlier version made."""
+    held = {row["name"] for row in con.execute("PRAGMA table_info(footprint_verdict)")}
+    for column, kind in _ADDED_COLUMNS:
+        if column in held:
+            continue
+        try:
+            con.execute(f"ALTER TABLE footprint_verdict ADD COLUMN {column} {kind}")
+        except sqlite3.OperationalError as error:
+            # Another window may have added it between the look and here.
+            if "duplicate column name" not in str(error):
+                raise
+
+
 class VerdictStore:
     """The ``footprint_verdict`` table in one project's ``project.db``."""
 
@@ -193,6 +213,7 @@ class VerdictStore:
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as con, con:
             con.executescript(SCHEMA)
+            _add_missing_columns(con)
 
     def connect(self) -> sqlite3.Connection:
         """Open a connection with row access by name."""
@@ -264,6 +285,7 @@ class VerdictStore:
             angular_rms=verdict.angular_rms,
             residual_mm=verdict.residual_mm,
             body_excess_mm=verdict.body_excess_mm,
+            size_off=verdict.size_off,
             origin_dx_mm=origin[0] if origin is not None else None,
             origin_dy_mm=origin[1] if origin is not None else None,
             notes=verdict.note_text or None,

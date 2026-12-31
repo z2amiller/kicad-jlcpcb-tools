@@ -58,6 +58,7 @@ from jlcfootprint.geometry import (  # noqa: E402
     mirror_y,
     pad_box_centre,
 )
+from jlcfootprint.outline import part_box  # noqa: E402
 from jlcfootprint.resolver import Verdict, resolve  # noqa: E402
 from jlcfootprint.resolving import resolve_record  # noqa: E402
 
@@ -177,15 +178,20 @@ def evaluate_footprints(
             record = load_record(fixtures, fp.lcsc)
         if record is not None:
             pads = footprint_pads(fp)
-            courtyard = fp.courtyard
+            courtyard, outline = fp.courtyard, part_box(fp.outline, pads)
             if fp.is_bottom:
                 pads = mirror_y(pads)
                 courtyard = None if courtyard is None else mirror_box(courtyard)
+                outline = None if outline is None else mirror_box(outline)
             row["package"] = record.package_name
             row["centre"] = pad_box_centre(pads)
             if flip_y is None:
                 row["verdict"] = resolve_record(
-                    pads, fp.footprint_name, record, kicad_courtyard=courtyard
+                    pads,
+                    fp.footprint_name,
+                    record,
+                    kicad_courtyard=courtyard,
+                    kicad_outline=outline,
                 )
             else:
                 # resolve_record always converts with FLIP_EASYEDA_Y, so the --flip-y
@@ -204,6 +210,7 @@ def evaluate_footprints(
                         record.footprint_origin,
                     ),
                     kicad_courtyard=courtyard,
+                    kicad_outline=outline,
                     skipped_pads=record.skipped_pads,
                 )
         rows.append(row)

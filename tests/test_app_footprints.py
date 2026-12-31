@@ -168,6 +168,41 @@ def test_the_details_place_a_part_at_jlcs_origin_as_the_cpl_does(
         assert placed == [exact, False]
 
 
+def test_the_details_have_the_outline_of_each_part(checking: SimpleNamespace) -> None:
+    """Read with the board, so showing the details again asks KiCad for nothing."""
+    first, second = (checking.part(sot23(name)) for name in ("Q1", "Q2"))
+    session = checking.session(first, second)
+    backend = session.backend
+    x, y = first.position_nm
+    shape = checking.app.api.OutlineShape(
+        "line", ((x - 1_000_000, y), (x + 1_000_000, y + 500_000))
+    )
+    backend.fabrication = {first.key: (shape,)}
+    _refresh(session)
+    backend.fabrication = {}
+    (line,) = session.footprints.detail(first.key, ()).part.outline
+    assert [axis for point in line for axis in point] == pytest.approx([-1, 0, 1, 0.5])
+    assert session.footprints.detail(second.key, ()).part.outline == ()
+
+
+def test_a_part_of_another_size_has_a_remark(checking: SimpleNamespace) -> None:
+    """Its turn stands, and one the user sets ends the remark."""
+    part = checking.part(sot23("Q1"))
+    session = checking.session(part)
+    corners = ((-500_000, -1_000_000), (500_000, 1_000_000))
+    shape = checking.app.api.OutlineShape("line", corners)
+    session.backend.fabrication = {part.key: (shape,)}
+    _refresh(session)
+    checking.answer()
+    glyph, text = _sign(checking, session, "Q1")
+    assert glyph == "!"
+    assert session.footprints.text("Q1") == "180°"
+    remark = "JLC's part is 1.6 x 2.92 mm, your footprint is drawn for 1 x 2 mm."
+    assert remark in text
+    assert session.footprints.set_override("Q1", 180, "").messages is not None
+    assert _sign(checking, session, "Q1")[0] == "✓"
+
+
 def test_a_part_gone_from_the_board_has_no_details(checking: SimpleNamespace) -> None:
     """The list still has it until it is filled again."""
     session = checking.session(checking.part(sot23("Q1")))

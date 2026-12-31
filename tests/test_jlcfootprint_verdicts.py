@@ -6,10 +6,17 @@ import sqlite3
 
 import pytest
 
+from jlcfootprint import verdicts
 from jlcfootprint.fit import package_origin
 from jlcfootprint.geometry import Pad, pad_hash
 from jlcfootprint.resolver import Verdict
-from jlcfootprint.verdicts import PENDING, StoredVerdict, VerdictStore, verdict_key
+from jlcfootprint.verdicts import (
+    PENDING,
+    SCHEMA,
+    StoredVerdict,
+    VerdictStore,
+    verdict_key,
+)
 
 from .test_jlcfootprint_origin import placement
 
@@ -32,6 +39,7 @@ VERDICT_COLUMNS = [
     "angular_rms",
     "residual_mm",
     "body_excess_mm",
+    "size_off",
     "origin_dx_mm",
     "origin_dy_mm",
     "override_rotation",
@@ -83,6 +91,54 @@ def test_the_table_has_exactly_these_columns_keyed_on_lcsc_and_hash(store):
     assert columns == VERDICT_COLUMNS
     assert keys == ["lcsc", "footprint_hash"]
     VerdictStore(store.db_path)  # opening it again changes nothing
+
+
+@pytest.fixture
+def narrow(tmp_path):
+    """Return a project database from before the size column, with the user's turn in it."""
+    path = str(tmp_path / "older.db")
+    schema = SCHEMA.replace("  size_off          REAL,\n", "")
+    assert schema != SCHEMA
+    with closing(sqlite3.connect(path)) as con, con:
+        con.executescript(schema)
+        con.execute(
+            "INSERT INTO footprint_verdict (lcsc, footprint_hash, status,"
+            " override_rotation) VALUES ('C1', 'h', 'green', 90)"
+        )
+    return path
+
+
+def test_a_table_of_an_earlier_version_is_widened(narrow):
+    """Its rows stay, and take the new column."""
+    store = VerdictStore(narrow)
+    assert store.get("C1", "h").override_rotation == 90
+    stored = store.save("C1", "h", "R_0805", "p", _verdict(size_off=-0.2))
+    assert (stored.size_off, stored.override_rotation) == (-0.2, 90)
+    assert VerdictStore(narrow).get("C1", "h") == stored
+
+
+def test_two_windows_may_widen_the_table_at_once(narrow, monkeypatch):
+    """The one that comes second finds the column there; any other failure is raised."""
+    real = VerdictStore.connect
+
+    class Late:
+        """A connection that sees the table as it was before the other window's change."""
+
+        def __init__(self, con, error=None):
+            self.con, self.error = con, error
+
+        def execute(self, sql):
+            if sql.startswith("ALTER") and self.error:
+                raise self.error
+            if sql.startswith("PRAGMA"):
+                return iter([{"name": "lcsc"}])
+            return self.con.execute(sql)
+
+    with closing(real(VerdictStore(narrow))) as con:
+        verdicts._add_missing_columns(Late(con))
+        locked = sqlite3.OperationalError("database is locked")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            verdicts._add_missing_columns(Late(con, locked))
 
 
 def test_save_and_get_round_trip(store):

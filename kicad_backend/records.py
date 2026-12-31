@@ -182,6 +182,20 @@ class CourtyardShape:
 
 
 @dataclass(frozen=True)
+class OutlineShape:
+    """One shape drawn on a footprint's fabrication layer, which shows the part itself.
+
+    ``points_nm`` are the points on the board that KiCad keeps for the ``kind``: the
+    two ends of a ``line``; start, middle and end of an ``arc``; the centre of a
+    ``circle`` and a point on it; the corners of a ``polygon``, which a rectangle is
+    as well; start, both control points and end of a ``curve``.
+    """
+
+    kind: str
+    points_nm: tuple[tuple[int, int], ...]
+
+
+@dataclass(frozen=True)
 class ComponentState:
     """A footprint's fields and assembly flags in one variant.
 

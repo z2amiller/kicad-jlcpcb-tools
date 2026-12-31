@@ -31,6 +31,8 @@ class DrawingMarks:
     positive_pin: Optional[str] = None
     positive_pad: Optional[str] = None
     body_box: Optional[tuple[float, float, float, float]] = None
+    # False where part of the body can't be read, so that its box may be too small.
+    is_body_whole: bool = True
 
 
 def pin1_polarity(pins: list[SymbolPin]) -> Optional[str]:

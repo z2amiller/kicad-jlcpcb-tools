@@ -16,6 +16,7 @@ import re
 from typing import Optional
 
 from .geometry import Pad, normal_function, normal_number
+from .outline import Line, Outline, drawn_line
 
 # The plugin's part-number field names (part_assignments.is_assignment_alias): LCSC,
 # JLC or JLCPCB, then optionally Part, Part Number, Part Num, Part No, Part Nr, PN,
@@ -96,6 +97,8 @@ class KiCadFootprint:
     pads: list[KiCadPad] = field(default_factory=list)
     # The courtyard's box in the footprint frame (mm), None without a courtyard.
     courtyard: Optional[tuple[float, float, float, float]] = None
+    # What the fabrication layer has of the part, in the footprint frame (mm).
+    outline: Outline = ()
 
     @property
     def is_bottom(self) -> bool:
@@ -322,7 +325,41 @@ def _parse_pad(pad_node: list[object], layer: str = "F.Cu") -> Optional[KiCadPad
 
 
 _COURTYARD_LAYERS = ("F.CrtYd", "B.CrtYd")
+_FABRICATION_LAYERS = ("F.Fab", "B.Fab")
 _GRAPHIC_TAGS = ("fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly")
+# What each graphic is as an ``OutlineShape``, and the nodes that hold its points.
+_OUTLINE_KINDS = {
+    "fp_line": ("line", ("start", "end")),
+    "fp_rect": ("polygon", ("start", "end")),
+    "fp_circle": ("circle", ("center", "end")),
+    "fp_arc": ("arc", ("start", "mid", "end")),
+    "fp_poly": ("polygon", ()),
+    "fp_curve": ("curve", ()),
+}
+
+
+def _outline(fp_node: list[object]) -> Outline:
+    """Return the footprint's graphics on the fabrication layers.
+
+    An arc without a middle, as KiCad 5 wrote it, is left out.
+    """
+    lines: list[Line] = []
+    for child in _children(fp_node):
+        kind, ends = _OUTLINE_KINDS.get(_tag(child) or "", ("", ()))
+        layer_node = _find_direct(child, "layer") if kind else None
+        if layer_node is None or _str_arg(layer_node) not in _FABRICATION_LAYERS:
+            continue
+        nodes = [_find_direct(child, name) for name in ends]
+        if not ends:
+            nodes = _find_all_direct(_find_direct(child, "pts"), "xy")
+        points = [(_float_arg(node, 1), _float_arg(node, 2)) for node in nodes if node]
+        if len(points) < len(ends or "xy") or any(None in point for point in points):
+            continue
+        if _tag(child) == "fp_rect":
+            (left, top), (right, bottom) = points
+            points = [(left, top), (right, top), (right, bottom), (left, bottom)]
+        lines.append(drawn_line(kind, points))
+    return tuple(lines)
 
 
 def _courtyard_box(
@@ -440,6 +477,7 @@ def _parse_footprint(fp_node: list[object]) -> Optional[KiCadFootprint]:
         lcsc=lcsc,
         pads=pads,
         courtyard=_courtyard_box(fp_node),
+        outline=_outline(fp_node),
     )
 
 

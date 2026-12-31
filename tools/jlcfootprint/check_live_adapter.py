@@ -9,11 +9,12 @@ The board is read the way the plugin reads the open board: through
 ``kicad_backend``'s SWIG backend into records, then ``kicad_adapter`` into
 resolver inputs.  For every footprint the reader's LCSC number, side, placed
 rotation, footprint name and value, its pads (footprint frame, bottom parts
-mirrored back, pad rotation modulo 180) and its courtyard box must equal the
+mirrored back, pad rotation modulo 180), its courtyard box and the lines on its
+fabrication layer, in whatever order, must equal the
 validator's reading of the file and give the same verdict key; where a
-recorded EasyEDA response exists the resolver, given each reading's own pads
-and courtyard, must return the same status, fit, rotation and package origin
-from both, the origin to 1 nanometre, because the origin is read out of the
+recorded EasyEDA response exists the resolver, given each reading's own pads,
+courtyard and lines, must return the same status, fit, rotation, difference in
+size and package origin from both, the origin to 1 nanometre, because the origin is read out of the
 same frame the pads are.  ``--pro-fixtures`` reads the parts from the Pro
 recordings instead, which is how a board whose parts have no classic recording
 reaches the resolver.  Exits 1 on any difference, and on a reference either
@@ -32,8 +33,8 @@ the KiCad 10 test lane.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterable
 from dataclasses import dataclass, field
+import math
 from pathlib import Path
 import sys
 from typing import Any, Optional
@@ -44,7 +45,8 @@ if str(ROOT) not in sys.path:
 
 from jlcfootprint.boardfile import footprint_pads, parse_kicad_pcb  # noqa: E402
 from jlcfootprint.geometry import Pad, mirror_box, mirror_y  # noqa: E402
-from jlcfootprint.kicad_adapter import board_part  # noqa: E402
+from jlcfootprint.kicad_adapter import BoardPart, board_part  # noqa: E402
+from jlcfootprint.outline import Line, Outline, part_box  # noqa: E402
 from jlcfootprint.resolver import Verdict  # noqa: E402
 from jlcfootprint.resolving import resolve_record  # noqa: E402
 from jlcfootprint.verdicts import verdict_key  # noqa: E402
@@ -55,6 +57,8 @@ from validate_board import load_pro_index, load_pro_record, load_record  # noqa:
 # The origin comes out of the same pads, so the two readings must agree exactly;
 # a nanometre allows for float noise and nothing else.
 ORIGIN_EPSILON_MM = 1e-6
+# KiCad rounds the points of a turned part to nanometres on the board.
+OUTLINE_EPSILON_MM = 1e-5
 
 DEFAULT_FIXTURES = ROOT / "tests" / "fixtures" / "jlcfootprint" / "easyeda"
 
@@ -99,6 +103,29 @@ def pad_key(pads: list[Pad]) -> list[tuple]:
     )
 
 
+def outlines_differ(one: Outline, other: Outline) -> bool:
+    """Return whether a line of one drawing has none like it in the other.
+
+    KiCad has them in an order of its own, and may begin one at another of its points.
+    """
+    left = list(other)
+    for line in one:
+        like = next((each for each in left if _lie_on(line, each)), None)
+        if like is None:
+            return True
+        left.remove(like)
+    return bool(left)
+
+
+def _lie_on(one: Line, other: Line) -> bool:
+    """Return whether every point of each line is one of the other's."""
+    return all(
+        min(math.dist(point, each) for each in there) <= OUTLINE_EPSILON_MM
+        for here, there in ((one, other), (other, one))
+        for point in here
+    )
+
+
 def origin_differs(from_file: Verdict, from_live: Verdict) -> bool:
     """Return whether the two readings put JLC's package origin in different places."""
     one, other = from_file.origin, from_live.origin
@@ -111,17 +138,13 @@ def origin_differs(from_file: Verdict, from_live: Verdict) -> bool:
 
 def compare(
     board_file: Path,
-    components: Iterable[Any],
+    live_list: list[BoardPart],
     fixtures: Path = DEFAULT_FIXTURES,
     pro_fixtures: Optional[Path] = None,
 ) -> Comparison:
-    """Compare the reader's parts from ``components`` with the file parser's reading of ``board_file``.
-
-    ``components`` are the backend's records of the same board, every footprint.
-    """
+    """Compare the live reader's parts, every footprint, with the file parser's reading of ``board_file``."""
     result = Comparison()
     file_list = parse_kicad_pcb(str(board_file))
-    live_list = [board_part(component) for component in components]
     file_parts = {fp.reference: fp for fp in file_list}
     live = {part.reference: part for part in live_list}
     # The readings are matched by reference, so a reference held twice cannot be.
@@ -165,10 +188,11 @@ def compare(
                 f" file {file_facts} live {live_facts}"
             )
         pads = footprint_pads(fp)
-        courtyard = fp.courtyard
+        courtyard, outline = fp.courtyard, fp.outline
         if fp.is_bottom:
             pads = mirror_y(pads)
             courtyard = None if courtyard is None else mirror_box(courtyard)
+            outline = tuple(tuple((x, -y) for x, y in line) for line in outline)
         if (
             pad_key(pads) != pad_key(part.pads)
             or verdict_key(pads) != part.footprint_hash
@@ -198,6 +222,12 @@ def compare(
                 f"COURTYARD {reference} {fp.footprint_name} bottom={fp.is_bottom}:"
                 f" file {courtyard} live {part.courtyard}"
             )
+        if outlines_differ(outline, part.outline):
+            result.mismatches += 1
+            result.lines.append(
+                f"OUTLINE {reference} {fp.footprint_name} bottom={fp.is_bottom}:"
+                f"\n   file {outline}\n   live {part.outline}"
+            )
         if not fp.lcsc:
             continue
         if index is not None:
@@ -207,12 +237,16 @@ def compare(
         if record is None or record.status != "ok":
             continue
         result.resolved += 1
-        from_file = resolve_record(pads, fp.footprint_name, record, courtyard)
-        from_live = resolve_record(
-            part.pads, part.footprint_name, record, part.courtyard
+        from_file = resolve_record(
+            pads, fp.footprint_name, record, courtyard, part_box(outline, pads)
         )
-        file_verdict = (from_file.status, from_file.rotation, from_file.fit)
-        live_verdict = (from_live.status, from_live.rotation, from_live.fit)
+        from_live = resolve_record(
+            part.pads, part.footprint_name, record, part.courtyard, part.outline_box
+        )
+        file_verdict, live_verdict = (
+            (verdict.status, verdict.rotation, verdict.fit, verdict.size_off)
+            for verdict in (from_file, from_live)
+        )
         if file_verdict != live_verdict:
             result.verdict_differences += 1
             result.lines.append(
@@ -242,14 +276,17 @@ class _Editor:
         return getattr(self._pcbnew, name)
 
 
-def read_components(pcbnew: Any, board_file: Path) -> tuple[Any, ...]:
+def read_parts(pcbnew: Any, board_file: Path) -> list[BoardPart]:
     """Load a board with pcbnew and read its footprints through the SWIG backend."""
     from kicad_backend.swig import SwigBackend  # noqa: PLC0415
 
     board = pcbnew.LoadBoard(str(board_file))
     if board is None:
         raise RuntimeError(f"pcbnew could not open {board_file}")
-    return SwigBackend(_Editor(pcbnew, board)).snapshot().components
+    backend = SwigBackend(_Editor(pcbnew, board))
+    components = backend.snapshot().components
+    outlines = backend.outlines([component.key for component in components])
+    return [board_part(each, outlines[each.key]) for each in components]
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -267,7 +304,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     result = compare(
         args.board,
-        read_components(pcbnew, args.board),
+        read_parts(pcbnew, args.board),
         args.fixtures,
         args.pro_fixtures,
     )

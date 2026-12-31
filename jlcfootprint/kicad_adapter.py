@@ -18,10 +18,13 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from .boardfile import lcsc_assignment
 from .geometry import Pad, mirror_box, mirror_y, normal_function, normal_number, rotate
+from .outline import Box, Outline, drawn_line, part_box
 from .verdicts import verdict_key
 
 if TYPE_CHECKING:
-    from kicad_backend.records import ComponentRecord
+    from collections.abc import Iterable
+
+    from kicad_backend.records import ComponentRecord, OutlineShape
 
 NM_PER_MM = 1_000_000.0
 
@@ -38,9 +41,16 @@ class BoardPart:
     pads: tuple[Pad, ...] = ()
     value: str = ""
     # The courtyard's box in the footprint frame (mm, un-mirrored on the bottom).
-    courtyard: Optional[tuple[float, float, float, float]] = None
+    courtyard: Optional[Box] = None
     # The footprint's key on the board, which tells copies of one reference apart.
     key: str = ""
+    # What the fabrication layer has of the part, in the frame of the pads.
+    outline: Outline = ()
+
+    @cached_property
+    def outline_box(self) -> Optional[Box]:
+        """The box around the part's outline, None without one or if the leads widen it."""
+        return part_box(self.outline, self.pads)
 
     @cached_property
     def footprint_hash(self) -> str:
@@ -121,7 +131,7 @@ def footprint_pads(component: ComponentRecord) -> list[Pad]:
 
 def footprint_courtyard(
     component: ComponentRecord,
-) -> Optional[tuple[float, float, float, float]]:
+) -> Optional[Box]:
     """Return the courtyard's box in the footprint's own frame, un-mirrored on the bottom.
 
     KiCad gives each courtyard shape's box on the board with the stroke in it;
@@ -155,6 +165,18 @@ def footprint_courtyard(
     return box
 
 
+def footprint_outline(
+    component: ComponentRecord, shapes: Iterable[OutlineShape]
+) -> Outline:
+    """Return a footprint's fabrication drawing in the frame of ``footprint_pads``."""
+    return tuple(
+        drawn_line(
+            shape.kind, [local_point(point, component) for point in shape.points_nm]
+        )
+        for shape in shapes
+    )
+
+
 def _value(component: ComponentRecord) -> str:
     """Return the footprint's value: its first Value field, KiCad's own.
 
@@ -167,8 +189,10 @@ def _value(component: ComponentRecord) -> str:
     return ""
 
 
-def board_part(component: ComponentRecord) -> BoardPart:
-    """Read one placed footprint."""
+def board_part(
+    component: ComponentRecord, shapes: Iterable[OutlineShape] = ()
+) -> BoardPart:
+    """Read one placed footprint.  ``shapes`` are those on its fabrication layer."""
     return BoardPart(
         reference=component.reference,
         lcsc=lcsc_value(component),
@@ -180,4 +204,5 @@ def board_part(component: ComponentRecord) -> BoardPart:
         value=_value(component),
         courtyard=footprint_courtyard(component),
         key=component.key,
+        outline=footprint_outline(component, shapes),
     )

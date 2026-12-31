@@ -71,6 +71,10 @@ class Dialect:
         """Read the footprint's DNP flag."""
         return bool(footprint.IsDNP())
 
+    def polygons_on_board(self, footprint: Any, shape: Any) -> Any:
+        """Return a footprint's drawn polygon with its corners where the board has them."""
+        return shape.GetPolyShape()
+
     def group_board_item(self, pcbnew: Any, group: Any) -> Any:
         """Return the group an item's GetParentGroup() gave as a BOARD_ITEM.
 

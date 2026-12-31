@@ -15,6 +15,7 @@ from typing import Optional
 from .drawing import drawing_marks
 from .easyeda_parse import ComponentRecord
 from .geometry import Pad, easyeda_pads_to_mm
+from .outline import Box
 from .resolver import Verdict, resolve
 
 
@@ -22,13 +23,14 @@ def resolve_record(
     kicad_pads: Sequence[Pad],
     kicad_footprint_name: str,
     record: ComponentRecord,
-    kicad_courtyard: Optional[tuple[float, float, float, float]] = None,
+    kicad_courtyard: Optional[Box] = None,
+    kicad_outline: Optional[Box] = None,
 ) -> Verdict:
     """Resolve one footprint against a part's EasyEDA record.
 
     Builds the two arguments a ``ComponentRecord`` does not hold ready, the raw
     pads converted to millimetres and the drawings' polarity marks and body box,
-    then calls :func:`jlcfootprint.resolver.resolve` with all nine.
+    then calls :func:`jlcfootprint.resolver.resolve` with all ten.
     """
     return resolve(
         list(kicad_pads),
@@ -41,5 +43,6 @@ def resolve_record(
             record.symbol_shapes, record.footprint_shapes, record.footprint_origin
         ),
         kicad_courtyard,
+        kicad_outline,
         record.skipped_pads,
     )

@@ -45,6 +45,7 @@ from .fit import (
 )
 from .geometry import Pad, ccw_correction, named_pads, naming_rule_to_cpl
 from .naming import parse_package_name
+from .outline import Box
 from .polarity import (
     PartKind,
     drawing_reference_pads,
@@ -109,6 +110,11 @@ DRAWING_NOTES = {
 BODY_EXCESS_FRACTION = 0.10
 BODY_EXCESS_MIN_MM = 0.15
 BODY_EXCESS_MAX_MM = 1.5
+# The size caveat: how much smaller or larger than the footprint's own outline of the
+# part JLC's may be.  KiCad's surface-mount footprints and the packages that belong on
+# them are within 11 % of each other in at least one direction, and the next size, such
+# as an 0603 for an 0805, is off by 19 % or more in both.
+SIZE_OFF_MAX = 0.15
 
 # The statuses whose verdict carries a derived rotation and a placement, so a CPL may
 # use the rotation for its angle and the placement for its position.
@@ -139,6 +145,9 @@ class Verdict:
     angular_rms: float = 0.0
     residual_mm: float = 0.0
     body_excess_mm: Optional[float] = None  # the caveat: how far the JLC body overhangs
+    # The size caveat: how much larger JLC's part is than the footprint is drawn for, as
+    # a fraction and below 0 for a smaller one, in the direction that is closer.
+    size_off: Optional[float] = None
     notes: list[str] = field(default_factory=list)
     placement: Optional[Placement] = field(default=None, repr=False, compare=False)
     # JLC pad number -> the KiCad pad number it paired with, by name or by pin
@@ -879,7 +888,7 @@ def _finite(pads: list[Pad]) -> bool:
     )
 
 
-def body_threshold_mm(courtyard: tuple[float, float, float, float]) -> float:
+def body_threshold_mm(courtyard: Box) -> float:
     """Return how far the JLC body may overhang this courtyard before the caveat."""
     shorter = min(courtyard[2] - courtyard[0], courtyard[3] - courtyard[1])
     return min(
@@ -889,8 +898,8 @@ def body_threshold_mm(courtyard: tuple[float, float, float, float]) -> float:
 
 def _body_caveat(
     verdict: Verdict,
-    courtyard: tuple[float, float, float, float],
-    body: tuple[float, float, float, float],
+    courtyard: Box,
+    body: Box,
 ) -> None:
     """Note a JLC body that overhangs the KiCad courtyard.
 
@@ -914,6 +923,38 @@ def _body_caveat(
     )
 
 
+def _size_caveat(verdict: Verdict, outline: Box, body: Box) -> None:
+    """Note a part that JLC draws in another size than the footprint does.
+
+    It is another size when it is smaller, or larger, in both directions.  Off in one
+    alone is mostly the drawing: KiCad's ``L_0805`` is 0.9 mm wide.  The status
+    and the rotation stand, since the pads fit: those of two-pad parts take the next
+    size as well.
+
+    An outline with a zero-length side measures nothing, and raises no caveat.
+    """
+    if verdict.placement is None:
+        return
+    yours, theirs = ((box[2] - box[0], box[3] - box[1]) for box in (outline, body))
+    if verdict.placement.rotation_deg % 180 == 90:
+        theirs = theirs[::-1]
+    if min(*yours, *theirs) <= 0:
+        return
+    off = [their / your - 1 for their, your in zip(theirs, yours)]
+    closer = round(min(off, key=abs), 2)
+    if abs(closer) <= SIZE_OFF_MAX or off[0] * off[1] < 0:
+        return
+    verdict.size_off = closer
+    verdict.notes.append(
+        f"JLC's part is {_size(*theirs)}, your footprint is drawn for {_size(*yours)}"
+    )
+
+
+def _size(width: float, height: float) -> str:
+    """Return a size as text, without the zeros at its end."""
+    return f"{round(width, 2):g} x {round(height, 2):g} mm"
+
+
 def resolve(
     kicad_pads: list[Pad],
     kicad_footprint_name: str,
@@ -922,7 +963,8 @@ def resolve(
     jlc_pads: list[Pad],
     symbol_pins: list[SymbolPin],
     marks: Optional[DrawingMarks] = None,
-    kicad_courtyard: Optional[tuple[float, float, float, float]] = None,
+    kicad_courtyard: Optional[Box] = None,
+    kicad_outline: Optional[Box] = None,
     skipped_pads: int = 0,
 ) -> Verdict:
     """Return the verdict for one part.
@@ -930,10 +972,12 @@ def resolve(
     ``kicad_pads`` are in the footprint's own frame (bottom-side parts already
     un-mirrored by the caller); ``jlc_pads`` are millimetres in KiCad's frame.
     ``marks`` are the drawings' ``+`` marks and the JLC body box
-    (:func:`jlcfootprint.drawing.drawing_marks`) and ``kicad_courtyard`` the
-    footprint's courtyard box, both optional; together they add the drawings'
-    votes on polarity and the body-size caveat.  ``skipped_pads`` counts JLC's pads
-    that could not be read: with any missing, nothing is told from the others.
+    (:func:`jlcfootprint.drawing.drawing_marks`), ``kicad_courtyard`` the
+    footprint's courtyard box and ``kicad_outline`` the box of the part it draws on
+    its fabrication layer, all optional; together they add the drawings' votes on
+    polarity and the caveats about the body and the part's size.  ``skipped_pads``
+    counts JLC's pads that could not be read: with any missing, nothing is told from
+    the others.
     """
     verdict = Verdict()
     if record_status == "none":
@@ -999,7 +1043,7 @@ def resolve(
                 _hold_to_meaning(
                     verdict, kicad_terminals, jlc_terminals, kind, symbol_pins, marks
                 )
-            return _finish_resolve(verdict, kicad_courtyard, marks)
+            return _finish_resolve(verdict, kicad_courtyard, kicad_outline, marks)
         if not kind.polarized:
             verdict.non_polar = True
             verdict.notes.append(NON_POLAR_TOKEN_NOTE)
@@ -1036,20 +1080,20 @@ def resolve(
         )
     else:
         _resolve_multi_pin(kicad_pads, jlc_pads, verdict, symbol_pins)
-    return _finish_resolve(verdict, kicad_courtyard, marks)
+    return _finish_resolve(verdict, kicad_courtyard, kicad_outline, marks)
 
 
 def _finish_resolve(
     verdict: Verdict,
-    kicad_courtyard: Optional[tuple[float, float, float, float]],
+    kicad_courtyard: Optional[Box],
+    kicad_outline: Optional[Box],
     marks: Optional[DrawingMarks],
 ) -> Verdict:
-    """Add the body caveat to a verdict that has a rotation, and return it."""
-    if (
-        verdict.rotation is not None
-        and kicad_courtyard is not None
-        and marks is not None
-        and marks.body_box is not None
-    ):
+    """Add the caveats about JLC's body to a verdict that has a rotation, and return it."""
+    if verdict.rotation is None or marks is None or marks.body_box is None:
+        return verdict
+    if kicad_courtyard is not None:
         _body_caveat(verdict, kicad_courtyard, marks.body_box)
+    if kicad_outline is not None and marks.is_body_whole:
+        _size_caveat(verdict, kicad_outline, marks.body_box)
     return verdict

@@ -30,11 +30,12 @@ import time
 from typing import Any, NamedTuple, Optional
 
 from .cache import Cache
-from .drawing import drawing_marks
+from .drawing import drawing_marks, footprint_body
 from .easyeda_client import FOOTPRINT, SYMBOL, EasyEdaClient
 from .easyeda_parse import ComponentRecord
 from .geometry import Pad, easyeda_pads_to_mm
 from .kicad_adapter import BoardPart
+from .outline import Box, Outline
 from .records import DrawingMarks
 from .resolver import Verdict
 from .resolving import resolve_record
@@ -60,12 +61,19 @@ class Target(NamedTuple):
     lcsc: str
     footprint_hash: str
     footprint_name: str
-    courtyard: Optional[tuple[float, float, float, float]]
+    courtyard: Optional[Box]
+    outline: Optional[Box]
 
     @classmethod
     def of(cls, part: BoardPart) -> Target:
         """Return the target a board part shares with every part like it."""
-        return cls(part.lcsc, part.footprint_hash, part.footprint_name, part.courtyard)
+        return cls(
+            part.lcsc,
+            part.footprint_hash,
+            part.footprint_name,
+            part.courtyard,
+            part.outline_box,
+        )
 
 
 @dataclass(frozen=True)
@@ -102,6 +110,7 @@ class Comparison(NamedTuple):
     fetched_at: int = 0  # when its footprint was, or the part if it has none
     pads: tuple[Pad, ...] = ()  # JLC's, in mm
     marks: Optional[DrawingMarks] = None
+    body: Outline = ()  # of the part, as JLC's footprint draws it, in mm
     solved: Optional[Verdict] = None
     problem: str = ""  # why the cache can't be read
 
@@ -265,8 +274,13 @@ class FootprintCheck:
                     record.footprint_shapes,
                     record.footprint_origin,
                 ),
+                body=footprint_body(record.footprint_shapes, record.footprint_origin),
                 solved=resolve_record(
-                    part.pads, part.footprint_name, record, part.courtyard
+                    part.pads,
+                    part.footprint_name,
+                    record,
+                    part.courtyard,
+                    part.outline_box,
                 ),
             )
         except Exception:
@@ -429,7 +443,11 @@ class FootprintCheck:
                 continue
             try:
                 verdict = resolve_record(
-                    part.pads, part.footprint_name, record, part.courtyard
+                    part.pads,
+                    part.footprint_name,
+                    record,
+                    part.courtyard,
+                    part.outline_box,
                 )
             except Exception as error:
                 # The data comes from outside: what one part's trips over must not
