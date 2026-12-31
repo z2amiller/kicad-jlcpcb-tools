@@ -4,7 +4,7 @@ It reaches KiCad through the ``pcbnew`` module its caller passes in, and
 the records it returns hold no SWIG object.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 import logging
 from pathlib import Path
 from typing import Any, Optional
@@ -25,11 +25,19 @@ from ..records import (
     ComponentEdit,
     EmptyZone,
     GerberJob,
+    OutlineShape,
 )
 from .board_view import SwigBoardView
 from .dialects import select
 from .fab import count_placeholders, export_drill, export_gerbers
-from .read import board_identity, read_info, read_layers, read_snapshot, unguarded
+from .read import (
+    board_identity,
+    read_info,
+    read_layers,
+    read_outlines,
+    read_snapshot,
+    unguarded,
+)
 from .settings import settings_dir
 from .write import apply_edits, edits_needed
 from .zones import read_empty_zones, refill_zones
@@ -122,6 +130,10 @@ class SwigBackend:
         Raise BoardChanged when no board is open.
         """
         return read_snapshot(self._board(), self._dialect)
+
+    def outlines(self, keys: Collection[str]) -> dict[str, tuple[OutlineShape, ...]]:
+        """Read what the footprints with these keys have on their fabrication layers."""
+        return read_outlines(self._board(), self._dialect, keys)
 
     def board_view(
         self,

@@ -7,7 +7,7 @@ own SWIG reads for what the records do not hold yet.
 """
 
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import suppress
 import hashlib
 from inspect import getattr_static
@@ -22,6 +22,7 @@ from ..records import (
     ComponentRecord,
     ComponentState,
     CourtyardShape,
+    OutlineShape,
     PadRecord,
     VariantDefinition,
     component_state,
@@ -51,6 +52,9 @@ _PAD_SHAPES = (
 # IDs changed in KiCad 9 (47 and 46 before, 31 and 29 after), so the layers are
 # found by name, never by number.
 _COURTYARD_NAMES = frozenset({"F.Courtyard", "B.Courtyard"})
+_FABRICATION_NAMES = frozenset({"F.Fab", "B.Fab"})
+# SHAPE_T values, the same in KiCad 7 to 10.
+_SEGMENT, _RECTANGLE, _ARC, _CIRCLE, _POLYGON, _BEZIER = range(6)
 
 
 def unguarded() -> None:
@@ -162,22 +166,23 @@ def _pad(pad: Any, side_copper: Optional[int]) -> PadRecord:  # noqa: UP045
     )
 
 
-class _CourtyardLayers:
-    """Tell a board's courtyard layers by KiCad's own name for each layer.
+class _Layers:
+    """Tell which of a board's layers have one of ``names``, KiCad's own.
 
     ``GetStandardLayerName`` gives KiCad's name, which a user's layer names
     never replace, and is asked once per layer.
     """
 
-    def __init__(self, board: Any) -> None:
+    def __init__(self, board: Any, names: Collection[str]) -> None:
         self._board = board
+        self._names = names
         self._known: dict[int, bool] = {}
 
     def __contains__(self, layer: int) -> bool:
-        """Return whether ``layer`` is a courtyard layer."""
+        """Return whether ``layer`` is one of them."""
         if layer not in self._known:
             name = str(self._board.GetStandardLayerName(layer))
-            self._known[layer] = name in _COURTYARD_NAMES
+            self._known[layer] = name in self._names
         return self._known[layer]
 
 
@@ -196,13 +201,11 @@ def read_layers(board: Any) -> BoardLayers:
     )
 
 
-def _courtyard(
-    footprint: Any, layers: _CourtyardLayers, shape_class: str
-) -> tuple[CourtyardShape, ...]:
-    """Read the shapes on the footprint's courtyard layers, in KiCad's order.
+def _drawn(footprint: Any, layers: _Layers, shape_class: str) -> Iterator[Any]:
+    """Yield the shapes on the footprint's ``layers``, in KiCad's order.
 
-    The graphic items are read by index, as base items, and only those on a
-    courtyard layer are cast to their own class. Most of a footprint's graphics
+    The graphic items are read by index, as base items, and only those on one
+    of the layers are cast to their own class. Most of a footprint's graphics
     are silkscreen and fabrication drawing, and on a detailed board casting
     every one costs more than the rest of the snapshot. Indexing also works
     where iterating does not: KiCad's ``__iter__`` for its drawings containers
@@ -215,16 +218,64 @@ def _courtyard(
     stroke width.
     """
     graphics = footprint.GraphicalItems()
-    shapes = []
     for index in range(len(graphics)):
         base = graphics[index]
         if int(base.GetLayer()) not in layers:
             continue
         item = base.Cast()
-        if str(item.GetClass()) != shape_class:
-            continue
-        shapes.append(CourtyardShape(_box(item), int(item.GetWidth())))
-    return tuple(shapes)
+        if str(item.GetClass()) == shape_class:
+            yield item
+
+
+def _courtyard(
+    footprint: Any, layers: _Layers, shape_class: str
+) -> tuple[CourtyardShape, ...]:
+    """Read the shapes on the footprint's courtyard layers."""
+    return tuple(
+        CourtyardShape(_box(item), int(item.GetWidth()))
+        for item in _drawn(footprint, layers, shape_class)
+    )
+
+
+def _outline(footprint: Any, item: Any, dialect: Dialect) -> Iterator[OutlineShape]:
+    """Read a drawn shape's points. One of a kind KiCad adds later is left out."""
+    shape = int(item.GetShape())
+    if shape == _POLYGON:
+        polygons = dialect.polygons_on_board(footprint, item)
+        for index in range(polygons.OutlineCount()):
+            corners = polygons.Outline(index)
+            points = (corners.CPoint(at) for at in range(corners.PointCount()))
+            if corners.PointCount():  # KiCad opens a file that has one without any
+                yield OutlineShape("polygon", tuple(map(_xy, points)))
+        return
+    start, end = _xy(item.GetStart()), _xy(item.GetEnd())
+    if shape == _SEGMENT:
+        yield OutlineShape("line", (start, end))
+    elif shape == _RECTANGLE:
+        # In KiCad 7 one can lie across the board's axes; later ones make it a polygon.
+        yield OutlineShape("polygon", tuple(map(_xy, item.GetRectCorners())))
+    elif shape == _ARC:
+        yield OutlineShape("arc", (start, _xy(item.GetArcMid()), end))
+    elif shape == _CIRCLE:
+        yield OutlineShape("circle", (start, end))
+    elif shape == _BEZIER:
+        controls = _xy(item.GetBezierC1()), _xy(item.GetBezierC2())
+        yield OutlineShape("curve", (start, *controls, end))
+
+
+def read_outlines(
+    board: Any, dialect: Dialect, keys: Collection[str]
+) -> dict[str, tuple[OutlineShape, ...]]:
+    """Read the fabrication layers of the footprints with these keys, by key."""
+    layers = _Layers(board, _FABRICATION_NAMES)
+    return {
+        key: tuple(
+            shape
+            for item in _drawn(footprint, layers, dialect.footprint_shape_class)
+            for shape in _outline(footprint, item, dialect)
+        )
+        for key, footprint in footprints_by_key(board, keys).items()
+    }
 
 
 def read_state(footprint: Any, dialect: Dialect) -> ComponentState:
@@ -287,7 +338,7 @@ def live_revision(footprint: Any, uuid_count: int, state: ComponentState) -> str
 def _component(
     footprint: Any,
     dialect: Dialect,
-    courtyard_layers: _CourtyardLayers,
+    courtyard_layers: _Layers,
     variants: tuple[str, ...],
 ) -> ComponentRecord:
     """Read one footprint with its Default state and its state in each of ``variants``."""
@@ -324,7 +375,7 @@ def read_snapshot(board: Any, dialect: Dialect) -> BoardSnapshot:
     else:
         definitions, current = (VariantDefinition("", "Default"),), ""
     named = tuple(definition.name for definition in definitions[1:])
-    layers = _CourtyardLayers(board)
+    layers = _Layers(board, _COURTYARD_NAMES)
     components = tuple(
         _component(footprint, dialect, layers, named)
         for footprint in board.GetFootprints()

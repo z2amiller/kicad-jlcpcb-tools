@@ -6,7 +6,7 @@ board with design variants keeps a ``VariantRecord`` for each footprint a
 variant changes, as KiCad does.
 """
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 import math
 from pathlib import Path
@@ -48,6 +48,7 @@ from .records import (
     EmptyZone,
     FieldRecord,
     GerberJob,
+    OutlineShape,
     PadRecord,
     VariantDefinition,
     VariantRecord,
@@ -345,6 +346,8 @@ class FakeBackend:
     ``text_variables`` are the project's, and ``aux_origin_nm`` is the
     board's drill and place file origin. ``board_layers`` are its layers.
 
+    ``fabrication`` holds what footprints have on their fabrication layers, by key.
+
     ``zones`` holds the zones without copper. A refill gives each of them
     copper but those ``unfillable`` names by UUID. ``gerber_jobs`` keeps each
     job plotted from the board or a view of it. The files hold a line of text.
@@ -375,6 +378,7 @@ class FakeBackend:
         self.text_variables: dict[str, str] = {}
         self.aux_origin_nm = (0, 0)
         self.board_layers = board_layers()
+        self.fabrication: dict[str, tuple[OutlineShape, ...]] = {}
         self.order_number_placeholders = 0
         self.zones: tuple[EmptyZone, ...] = ()
         self.unfillable: set[str] = set()
@@ -428,6 +432,14 @@ class FakeBackend:
             self.aux_origin_nm,
             self.current_variant,
         )
+
+    def outlines(self, keys: Collection[str]) -> dict[str, tuple[OutlineShape, ...]]:
+        """Return the shapes ``fabrication`` holds for the board's footprints."""
+        self.info()
+        on_board = (each.key for each in keyed_components(self.components))
+        return {
+            key: self.fabrication.get(key, ()) for key in on_board if key in set(keys)
+        }
 
     def board_view(
         self,

@@ -1,12 +1,13 @@
 """What every backend reports about the open board and its footprints."""
 
 from collections.abc import Callable
+import math
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from .support import Board, PadSpec, Part, RecordSpec, Variants
+from .support import Board, PadSpec, Part, RecordSpec, Variants, board_point
 
 MakeBoard = Callable[..., Board]
 
@@ -209,6 +210,88 @@ def test_placement_pads_and_courtyard_read_back_on_the_board(board: MakeBoard) -
     assert [(shape.bbox_nm, shape.stroke_nm) for shape in connector.courtyard] == [
         ((8_975_000, 17_975_000, 11_025_000, 22_025_000), 50_000)
     ]
+
+
+@pytest.mark.parametrize("angle", [0.0, 90.0, 30.0])
+def test_a_footprints_outline_reads_back_on_the_board(
+    board: MakeBoard, angle: float
+) -> None:
+    """Each shape by the points KiCad keeps for it, where the turned part has them.
+
+    The text there is no part of it, nor is a polygon without a corner. KiCad has the
+    shapes in an order of its own, a turned one's points to within a few nanometres, and
+    may begin a rectangle at another of its corners.
+    """
+    outline = (
+        ("line", ((-1.0, 0.5), (1.0, 0.5))),
+        ("rectangle", ((-1.0, -0.5), (1.0, 0.5))),
+        ("arc", ((1.0, 0.0), (0.0, 1.0), (-1.0, 0.0))),
+        ("circle", ((0.5, 0.0), (0.75, 0.0))),
+        ("polygon", ((-1.0, -0.5), (1.0, -0.5), (0.0, 0.5))),
+        ("curve", ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (2.0, 1.0))),
+    )
+    drawn = (*outline, ("polygon", ()))
+    part = Part("U1", at=(10.0, 20.0), angle=angle, outline=drawn)
+    backend = board([part, Part("R1"), Part("R2")]).backend
+    chip, resistor, _ = backend.snapshot().components
+
+    read = backend.outlines([chip.key, resistor.key, "gone"])
+
+    assert set(read) == {chip.key, resistor.key}
+    assert read[resistor.key] == ()
+    shapes = [(shape.kind, shape.points_nm) for shape in read[chip.key]]
+    assert len(shapes) == len(outline)
+    for kind, points in outline:
+        corners = {"rectangle": 4, "polygon": 3}.get(kind)
+        (found,) = (
+            at
+            for drawn, at in shapes
+            if drawn == ("polygon" if corners else kind) and corners in (None, len(at))
+        )
+        if kind == "rectangle":
+            (x0, y0), (x1, y1) = points
+            points = ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+            first = min(
+                range(4),
+                key=lambda at: math.dist(found[at], board_point(part, points[0])),
+            )
+            found = found[first:] + found[:first]
+            if math.dist(found[1], board_point(part, points[1])) > 100:
+                found = (found[0], *reversed(found[1:]))
+        assert [axis for point in found for axis in point] == pytest.approx(
+            [axis for point in points for axis in board_point(part, point)], abs=20
+        ), kind
+
+
+@pytest.mark.parametrize("side", ["top", "bottom"])
+def test_an_outline_lies_with_the_pads(board: MakeBoard, side: str) -> None:
+    """On both sides of the board: its corners are where the pads' middles are."""
+    corners = ((-1.0, -0.5), (1.5, -0.5), (0.0, 1.0))
+    part = Part(
+        "U1",
+        at=(10.0, 20.0),
+        angle=30.0,
+        side=side,
+        pads=tuple(PadSpec(str(n), at=xy) for n, xy in enumerate(corners, 1)),
+        outline=(("polygon", corners), ("line", corners[:2])),
+    )
+    backend = board([part]).backend
+    (chip,) = backend.snapshot().components
+
+    middles = [axis for pad in chip.pads for axis in pad.position_nm]
+    drawn = {shape.kind: shape for shape in backend.outlines([chip.key])[chip.key]}
+    for kind, points in (("polygon", 3), ("line", 2)):
+        found = [axis for point in drawn[kind].points_nm for axis in point]
+        assert found == pytest.approx(middles[: 2 * points], abs=20), kind
+
+
+def test_an_outline_needs_a_board(board: MakeBoard) -> None:
+    """As a snapshot does."""
+    made = board([Part("U1")])
+    key = made.backend.snapshot().components[0].key
+    made.close()
+    with pytest.raises(Exception, match="no longer has an open board"):
+        made.backend.outlines([key])
 
 
 def test_references_may_repeat(board: MakeBoard) -> None:

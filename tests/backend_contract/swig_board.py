@@ -133,6 +133,8 @@ def _footprint(pcbnew: Any, dialect: Any, board: Any, part: Part) -> Any:
                 field.SetVisible(False)
     if part.side == "bottom":
         footprint.SetLayerAndFlip(pcbnew.B_Cu)
+        # KiCad 7 has it turned half round by that.
+        footprint.SetOrientation(pcbnew.EDA_ANGLE(0, pcbnew.DEGREES_T))
     kinds = {pad.kind for pad in part.pads}
     footprint.SetAttributes(
         (0x01 if "pth" in kinds else 0)
@@ -174,6 +176,8 @@ def _footprint(pcbnew: Any, dialect: Any, board: Any, part: Part) -> Any:
         footprint.Add(pad)
     if part.courtyard:
         _add_courtyard(pcbnew, footprint, part)
+    if part.outline:
+        _add_outline(pcbnew, footprint, part)
     # Placing the footprint moves and turns what it holds, as the editor does.
     footprint.SetOrientation(pcbnew.EDA_ANGLE(part.angle, pcbnew.DEGREES_T))
     footprint.SetPosition(pcbnew.VECTOR2I(mm(part.at[0]), mm(part.at[1])))
@@ -199,6 +203,43 @@ def _add_courtyard(pcbnew: Any, footprint: Any, part: Part) -> None:
     text = getattr(pcbnew, "FP_TEXT", pcbnew.PCB_TEXT)(footprint)
     text.SetText("note")
     text.SetLayer(pcbnew.F_CrtYd)
+    _keep_local(text)
+    footprint.Add(text)
+
+
+def _add_outline(pcbnew: Any, footprint: Any, part: Part) -> None:
+    """Draw the part's outline on F.Fab, in the footprint frame, with a text there."""
+    mm = pcbnew.FromMM
+    for kind, points in part.outline:
+        shape = getattr(pcbnew, "FP_SHAPE", pcbnew.PCB_SHAPE)(footprint)
+        at = [pcbnew.VECTOR2I(mm(x), mm(y)) for x, y in points]
+        if kind == "arc":
+            shape.SetShape(pcbnew.SHAPE_T_ARC)
+            shape.SetArcGeometry(*at)
+        elif kind == "polygon":
+            shape.SetShape(pcbnew.SHAPE_T_POLY)
+            shape.SetPolyPoints(pcbnew.VECTOR_VECTOR2I(at))
+        else:
+            shape.SetShape(
+                {
+                    "line": pcbnew.SHAPE_T_SEGMENT,
+                    "rectangle": pcbnew.SHAPE_T_RECT,
+                    "circle": pcbnew.SHAPE_T_CIRCLE,
+                    "curve": pcbnew.SHAPE_T_BEZIER,
+                }[kind]
+            )
+            shape.SetStart(at[0])
+            shape.SetEnd(at[-1])
+            if kind == "curve":
+                shape.SetBezierC1(at[1])
+                shape.SetBezierC2(at[2])
+        shape.SetLayer(pcbnew.F_Fab)
+        shape.SetWidth(mm(0.1))
+        _keep_local(shape)
+        footprint.Add(shape)
+    text = getattr(pcbnew, "FP_TEXT", pcbnew.PCB_TEXT)(footprint)
+    text.SetText("${REFERENCE}")
+    text.SetLayer(pcbnew.F_Fab)
     _keep_local(text)
     footprint.Add(text)
 
