@@ -17,3 +17,4 @@ class KiCad8(Dialect):
     padstacks = False
     holds_variants = False
     layer_plots = False
+    polygon_modes = True

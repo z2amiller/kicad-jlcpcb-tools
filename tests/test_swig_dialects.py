@@ -197,6 +197,15 @@ def _probe(pcbnew: Any) -> dict[str, Any]:
         writer, "FormatBoardToFormatter"
     )
 
+    # Older KiCads are told whether combining polygons may leave them self-touching.
+    polygons = pcbnew.SHAPE_POLY_SET()
+    try:
+        polygons.Fracture()
+    except TypeError:
+        polygon_modes = True
+    else:
+        polygon_modes = False
+
     return {
         "major": int(str(pcbnew.Version()).split(".", 1)[0]),
         "builtin_fields": builtin,
@@ -209,6 +218,7 @@ def _probe(pcbnew: Any) -> dict[str, Any]:
         "padstacks": padstacks,
         "holds_variants": holds_variants,
         "layer_plots": layer_plots,
+        "polygon_modes": polygon_modes,
     }
 
 

@@ -4,6 +4,7 @@ from collections.abc import Callable
 import math
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -292,6 +293,89 @@ def test_an_outline_needs_a_board(board: MakeBoard) -> None:
     made.close()
     with pytest.raises(Exception, match="no longer has an open board"):
         made.backend.outlines([key])
+
+
+def _drawn(
+    surroundings: Any, layer: str, is_own: bool
+) -> list[tuple[str, tuple[int, int, int, int]]]:
+    """Return the kind of each shape on a layer, and the box around its points."""
+    found = []
+    for shape in surroundings.shapes:
+        if (shape.layer, shape.is_own) == (layer, is_own):
+            xs, ys = zip(*shape.outline.points_nm)
+            box = (min(xs), min(ys), max(xs), max(ys))
+            found.append((shape.outline.kind, box))
+    return sorted(found)
+
+
+def test_the_surroundings_of_a_footprint_are_seen_from_its_side(
+    board: MakeBoard,
+) -> None:
+    """Its own pads and drawing, and those that touch the box around them.
+
+    A pad with a hole has copper on both sides, and one without is on its own only.
+    """
+    mm = 1_000_000
+    line = (("line", ((-1.0, 0.0), (1.0, 0.0))),)
+    lying = PadSpec("1", at=(1.0, 0.0), size=(1.0, 0.5))
+    drilled = PadSpec("1", "pth", size=(1.5, 1.5))
+    parts = [
+        Part("U1", pads=(lying,), at=(10.0, 20.0), angle=90.0, outline=line),
+        Part("R1", pads=(lying,), at=(12.0, 20.0), outline=line),
+        Part("R2", pads=(lying,), at=(30.0, 20.0), outline=line),
+        Part("J1", pads=(drilled,), at=(10.0, 23.0), side="bottom"),
+    ]
+    backend = board(parts).backend
+    keys = {each.reference: each.key for each in backend.snapshot().components}
+
+    top = backend.surroundings(keys["U1"], 3 * mm)
+
+    assert (top.position_nm, top.orientation_deg) == ((10 * mm, 20 * mm), 90.0)
+    assert top.side == "top"
+    # Turned a quarter, the pad right of the anchor lies above it, and stands.
+    own = [("polygon", (9_750_000, 18_500_000, 10_250_000, 19_500_000))]
+    near = [
+        ("polygon", (9_250_000, 22_250_000, 10_750_000, 23_750_000)),
+        ("polygon", (12_500_000, 19_750_000, 13_500_000, 20_250_000)),
+    ]
+    for layer in ("copper", "mask"):
+        assert _drawn(top, layer, True) == own
+        assert _drawn(top, layer, False) == near
+    assert _drawn(top, "fabrication", True) == [
+        ("line", (10 * mm, 19 * mm, 10 * mm, 21 * mm))
+    ]
+    assert _drawn(top, "fabrication", False) == [
+        ("line", (11 * mm, 20 * mm, 13 * mm, 20 * mm))
+    ]
+    assert {shape.is_filled for shape in top.shapes if shape.layer == "copper"} == {
+        True
+    }
+    assert {
+        shape.is_filled for shape in top.shapes if shape.layer == "fabrication"
+    } == {False}
+
+    bottom = backend.surroundings(keys["J1"], 3 * mm)
+    assert bottom.side == "bottom"
+    assert _drawn(bottom, "copper", True) == near[:1]
+    assert _drawn(bottom, "copper", False) == []
+    assert _drawn(bottom, "fabrication", False) == []
+
+    close_by = backend.surroundings(keys["U1"], mm // 10)
+    assert _drawn(close_by, "copper", False) == []
+    assert _drawn(close_by, "copper", True) == own
+
+
+def test_there_are_no_surroundings_without_the_footprint_or_a_board(
+    board: MakeBoard,
+) -> None:
+    """The user can have deleted the one, and closed the other."""
+    made = board([Part("U1")])
+    key = made.backend.snapshot().components[0].key
+    assert made.backend.surroundings("gone", 0) is None
+    assert made.backend.surroundings(key, 0).shapes == ()
+    made.close()
+    with pytest.raises(Exception, match="no longer has an open board"):
+        made.backend.surroundings(key, 0)
 
 
 def test_references_may_repeat(board: MakeBoard) -> None:

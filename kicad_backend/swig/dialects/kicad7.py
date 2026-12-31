@@ -11,6 +11,8 @@ from ... import EditRejected
 from ...records import ComponentEdit, FieldRecord
 from .base import Dialect
 
+_CIRCLE_PIECES = 32
+
 
 class KiCad7(Dialect):
     """KiCad 7's footprints."""
@@ -27,6 +29,7 @@ class KiCad7(Dialect):
     padstacks = False
     holds_variants = False
     layer_plots = False
+    polygon_modes = True
 
     def fields(self, footprint: Any) -> list[FieldRecord]:
         """Read Reference and Value, then the property map, which is never shown."""
@@ -59,6 +62,13 @@ class KiCad7(Dialect):
         polygons.Rotate(footprint.GetOrientation())
         polygons.Move(footprint.GetPosition())
         return polygons
+
+    def grown(self, polygons: Any, margin: int) -> Any:
+        """Say how many pieces a circle has, where later KiCads take an error."""
+        larger = type(polygons)(polygons)
+        larger.Inflate(margin, _CIRCLE_PIECES)
+        larger.Fracture(polygons.PM_FAST)
+        return larger
 
     def check_writable(self, edit: ComponentEdit) -> None:
         """Refuse Reference and Value, which stand apart, and showing a property."""

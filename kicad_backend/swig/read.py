@@ -7,10 +7,11 @@ own SWIG reads for what the records do not hold yet.
 """
 
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import suppress
 import hashlib
 from inspect import getattr_static
+import math
 from typing import Any, Optional
 
 from .. import BoardChanged
@@ -36,6 +37,7 @@ from .variants import read_definitions, read_variant_state
 # so the dialect reads DNP instead.
 _EXCLUDE_FROM_POS = 0x04
 _EXCLUDE_FROM_BOM = 0x08
+_CORNER_PIECES = 18  # of a rectangle's round corner
 # PAD_ATTRIB values: PTH=0, SMD=1, CONN=2, NPTH=3.
 _PAD_KINDS = ("pth", "smd", "conn", "npth")
 # PAD_SHAPE values, the same in KiCad 7 to 10; any other reads as "".
@@ -122,14 +124,18 @@ def _pad_shape(value: int) -> str:
     return _PAD_SHAPES[value] if 0 <= value < len(_PAD_SHAPES) else ""
 
 
-def _xy(point: Any) -> tuple[int, int]:
+def xy(point: Any) -> tuple[int, int]:
     """Return a KiCad point's coordinates."""
     return int(point.x), int(point.y)
 
 
-def _box(item: Any) -> tuple[int, int, int, int]:
-    """Return the left, top, right and bottom of the box KiCad draws around an item."""
-    box = item.GetBoundingBox()
+def box_of(item: Any, *options: bool) -> tuple[int, int, int, int]:
+    """Return the left, top, right and bottom of the box KiCad draws around an item.
+
+    ``options`` go to KiCad: a footprint's say whether its texts count, and those
+    that are hidden.
+    """
+    box = item.GetBoundingBox(*options)
     return (
         int(box.GetLeft()),
         int(box.GetTop()),
@@ -156,13 +162,13 @@ def _pad(pad: Any, side_copper: Optional[int]) -> PadRecord:  # noqa: UP045
         _PAD_KINDS[int(pad.GetAttribute())],
         bool(pad.HasHole()),
         str(pad.GetNumber()),
-        _xy(pad.GetPosition()),
-        _xy(size),
+        xy(pad.GetPosition()),
+        xy(size),
         float(pad.GetOrientation().AsDegrees()),
         _pad_shape(int(shape)),
         str(pad.GetPinFunction()),
         bool(pad.IsOnCopperLayer()),
-        _box(pad),
+        box_of(pad),
     )
 
 
@@ -201,7 +207,7 @@ def read_layers(board: Any) -> BoardLayers:
     )
 
 
-def _drawn(footprint: Any, layers: _Layers, shape_class: str) -> Iterator[Any]:
+def drawn_shapes(footprint: Any, layers: _Layers, shape_class: str) -> Iterator[Any]:
     """Yield the shapes on the footprint's ``layers``, in KiCad's order.
 
     The graphic items are read by index, as base items, and only those on one
@@ -232,34 +238,80 @@ def _courtyard(
 ) -> tuple[CourtyardShape, ...]:
     """Read the shapes on the footprint's courtyard layers."""
     return tuple(
-        CourtyardShape(_box(item), int(item.GetWidth()))
-        for item in _drawn(footprint, layers, shape_class)
+        CourtyardShape(box_of(item), int(item.GetWidth()))
+        for item in drawn_shapes(footprint, layers, shape_class)
     )
 
 
-def _outline(footprint: Any, item: Any, dialect: Dialect) -> Iterator[OutlineShape]:
-    """Read a drawn shape's points. One of a kind KiCad adds later is left out."""
+def polygon_shapes(polygons: Any) -> Iterator[OutlineShape]:
+    """Read the corners of KiCad's polygons, which have no holes."""
+    for index in range(polygons.OutlineCount()):
+        corners = polygons.Outline(index)
+        points = (corners.CPoint(at) for at in range(corners.PointCount()))
+        if corners.PointCount():  # KiCad opens a file that has one without any
+            yield OutlineShape("polygon", tuple(map(xy, points)))
+
+
+def _rounded(
+    corners: Sequence[tuple[int, int]], radius: int
+) -> tuple[tuple[int, int], ...]:
+    """Return the points of a rectangle with round corners, as straight pieces."""
+    points = []
+    for at, corner in enumerate(corners):
+        # Unit steps along the sides, to the corner before this one and to the next.
+        before, after = (
+            [
+                (there - here) / (math.dist(other, corner) or 1)
+                for there, here in zip(other, corner)
+            ]
+            for other in (corners[at - 1], corners[(at + 1) % len(corners)])
+        )
+        for step in range(_CORNER_PIECES + 1):
+            turn = math.pi / 2 * step / _CORNER_PIECES
+            points.append(
+                tuple(
+                    round(
+                        here
+                        + radius * back * (1 - math.sin(turn))
+                        + radius * on * (1 - math.cos(turn))
+                    )
+                    for here, back, on in zip(corner, before, after)
+                )
+            )
+    return tuple(points)
+
+
+def outline_shapes(
+    footprint: Optional[Any],  # noqa: UP045
+    item: Any,
+    dialect: Dialect,
+) -> Iterator[OutlineShape]:
+    """Read a drawn shape's points. One of a kind KiCad adds later is left out.
+
+    ``footprint`` is the one it is part of, None for one drawn on the board itself.
+    """
     shape = int(item.GetShape())
     if shape == _POLYGON:
-        polygons = dialect.polygons_on_board(footprint, item)
-        for index in range(polygons.OutlineCount()):
-            corners = polygons.Outline(index)
-            points = (corners.CPoint(at) for at in range(corners.PointCount()))
-            if corners.PointCount():  # KiCad opens a file that has one without any
-                yield OutlineShape("polygon", tuple(map(_xy, points)))
+        yield from polygon_shapes(
+            item.GetPolyShape()
+            if footprint is None
+            else dialect.polygons_on_board(footprint, item)
+        )
         return
-    start, end = _xy(item.GetStart()), _xy(item.GetEnd())
+    start, end = xy(item.GetStart()), xy(item.GetEnd())
     if shape == _SEGMENT:
         yield OutlineShape("line", (start, end))
     elif shape == _RECTANGLE:
         # In KiCad 7 one can lie across the board's axes; later ones make it a polygon.
-        yield OutlineShape("polygon", tuple(map(_xy, item.GetRectCorners())))
+        corners = tuple(map(xy, item.GetRectCorners()))
+        radius = dialect.corner_radius(item)
+        yield OutlineShape("polygon", _rounded(corners, radius) if radius else corners)
     elif shape == _ARC:
-        yield OutlineShape("arc", (start, _xy(item.GetArcMid()), end))
+        yield OutlineShape("arc", (start, xy(item.GetArcMid()), end))
     elif shape == _CIRCLE:
         yield OutlineShape("circle", (start, end))
     elif shape == _BEZIER:
-        controls = _xy(item.GetBezierC1()), _xy(item.GetBezierC2())
+        controls = xy(item.GetBezierC1()), xy(item.GetBezierC2())
         yield OutlineShape("curve", (start, *controls, end))
 
 
@@ -271,8 +323,8 @@ def read_outlines(
     return {
         key: tuple(
             shape
-            for item in _drawn(footprint, layers, dialect.footprint_shape_class)
-            for shape in _outline(footprint, item, dialect)
+            for item in drawn_shapes(footprint, layers, dialect.footprint_shape_class)
+            for shape in outline_shapes(footprint, item, dialect)
         )
         for key, footprint in footprints_by_key(board, keys).items()
     }
@@ -355,7 +407,7 @@ def _component(
         footprint_lib_id,
         schematic_path,
         side,
-        _xy(footprint.GetPosition()),
+        xy(footprint.GetPosition()),
         float(footprint.GetOrientation().AsDegrees()),
         tuple(_pad(pad, side_copper) for pad in footprint.Pads()),
         _courtyard(footprint, courtyard_layers, dialect.footprint_shape_class),
@@ -384,6 +436,6 @@ def read_snapshot(board: Any, dialect: Dialect) -> BoardSnapshot:
         _info(board, bool(named)),
         definitions,
         components,
-        _xy(board.GetDesignSettings().GetAuxOrigin()),
+        xy(board.GetDesignSettings().GetAuxOrigin()),
         current,
     )
