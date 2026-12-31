@@ -6,7 +6,7 @@ board with design variants keeps a ``VariantRecord`` for each footprint a
 variant changes, as KiCad does.
 """
 
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 import math
 from pathlib import Path
@@ -45,11 +45,13 @@ from .records import (
     ComponentRecord,
     ComponentState,
     CourtyardShape,
+    DrawnShape,
     EmptyZone,
     FieldRecord,
     GerberJob,
     OutlineShape,
     PadRecord,
+    Surroundings,
     VariantDefinition,
     VariantRecord,
     component_state,
@@ -98,6 +100,27 @@ def _box_around(
     height = round(size[0] * sine + size[1] * cosine)
     left, top = centre[0] - width // 2, centre[1] - height // 2
     return left, top, left + width, top + height
+
+
+def _corners(pad: PadRecord) -> list[tuple[int, int]]:
+    """Return the corners of the box a pad's size gives, turned as the pad is."""
+    turn = math.radians(pad.orientation_deg)
+    corners = []
+    for across, along in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+        x, y = across * pad.size_nm[0] / 2, along * pad.size_nm[1] / 2
+        right = x * math.cos(turn) + y * math.sin(turn)
+        down = y * math.cos(turn) - x * math.sin(turn)
+        corners.append(
+            (round(pad.position_nm[0] + right), round(pad.position_nm[1] + down))
+        )
+    return corners
+
+
+def _is_near(points: Collection[tuple[int, int]], area: Sequence[int]) -> bool:
+    """Return whether the box around points touches an area: left, top, right, bottom."""
+    xs, ys = zip(*points)
+    left, top, right, bottom = area
+    return min(xs) <= right and max(xs) >= left and min(ys) <= bottom and max(ys) >= top
 
 
 def pad(
@@ -347,6 +370,8 @@ class FakeBackend:
     board's drill and place file origin. ``board_layers`` are its layers.
 
     ``fabrication`` holds what footprints have on their fabrication layers, by key.
+    ``surroundings`` gives that and the footprints' pads, which are boxes here, and
+    what ``drawn`` holds beside them; a test puts tracks, holes and such there.
 
     ``zones`` holds the zones without copper. A refill gives each of them
     copper but those ``unfillable`` names by UUID. ``gerber_jobs`` keeps each
@@ -379,6 +404,7 @@ class FakeBackend:
         self.aux_origin_nm = (0, 0)
         self.board_layers = board_layers()
         self.fabrication: dict[str, tuple[OutlineShape, ...]] = {}
+        self.drawn: tuple[DrawnShape, ...] = ()
         self.order_number_placeholders = 0
         self.zones: tuple[EmptyZone, ...] = ()
         self.unfillable: set[str] = set()
@@ -440,6 +466,52 @@ class FakeBackend:
         return {
             key: self.fabrication.get(key, ()) for key in on_board if key in set(keys)
         }
+
+    def surroundings(self, key: str, reach_nm: int) -> Optional[Surroundings]:  # noqa: UP045
+        """Return the pads and drawings of the footprints within reach of this one."""
+        self.info()
+        components = {each.key: each for each in keyed_components(self.components)}
+        if key not in components:
+            return None
+        wanted = components[key]
+        points = [
+            *(corner for pad in wanted.pads for corner in _corners(pad)),
+            *(at for each in self.fabrication.get(key, ()) for at in each.points_nm),
+        ] or [wanted.position_nm]
+        area = [
+            limit(point[axis] for point in points) + sign * reach_nm
+            for limit, sign in ((min, -1), (max, 1))
+            for axis in (0, 1)
+        ]
+        shapes = [
+            shape
+            for each, component in components.items()
+            for shape in self._shapes(component, wanted.side, each == key)
+        ]
+        return Surroundings(
+            wanted.position_nm,
+            wanted.orientation_deg,
+            wanted.side,
+            tuple(
+                shape
+                for shape in (*shapes, *self.drawn)
+                if _is_near(shape.outline.points_nm, area)
+            ),
+        )
+
+    def _shapes(
+        self, component: ComponentRecord, side: str, is_own: bool
+    ) -> Iterator[DrawnShape]:
+        """Give a footprint's pads and fabrication drawing as one side has them."""
+        for pad in component.pads:
+            land = OutlineShape("polygon", tuple(_corners(pad)))
+            layers = ["mask"] if pad.kind == "npth" else ["copper", "mask"]
+            if pad.has_hole or (component.side == side and pad.on_copper):
+                for layer in layers:
+                    yield DrawnShape(layer, land, 0, True, is_own)
+        if component.side == side:
+            for shape in self.fabrication.get(component.key, ()):
+                yield DrawnShape("fabrication", shape, 100_000, False, is_own)
 
     def board_view(
         self,

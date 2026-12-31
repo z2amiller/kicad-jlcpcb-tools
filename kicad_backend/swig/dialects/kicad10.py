@@ -19,6 +19,15 @@ class KiCad10(Dialect):
     padstacks = True
     holds_variants = True
     layer_plots = True
+    polygon_modes = False
+
+    def corner_radius(self, shape: Any) -> int:
+        """Only KiCad 10 has rounded ones, and leaves that out of their corners."""
+        return int(shape.GetCornerRadius())
+
+    def is_filled(self, shape: Any) -> bool:
+        """Tell a filled shape from a hatched one, which only KiCad 10 has."""
+        return bool(shape.IsSolidFill())
 
     def group_board_item(self, pcbnew: Any, group: Any) -> Any:
         """Reach the BOARD_ITEM behind the EDA_GROUP that GetParentGroup() gives.

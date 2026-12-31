@@ -7,6 +7,7 @@ This follows the persisted selection after Preferences OK, not an inaccessible
 unsaved selection. Never reload or save KiCad settings to obtain a palette.
 """
 
+from contextlib import suppress
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 import hashlib
@@ -101,6 +102,37 @@ _CLASSIC_RGB = (
     (0, 0, 132),
     (0, 132, 0),
 )
+
+
+# The same maps' other colours a footprint is drawn in: the theme's settings, and the
+# colours, for the front and for the back.
+_DRAWING_KEYS = {
+    "background": ("background", "background"),
+    "grid": ("grid", "grid"),
+    "silkscreen": ("f_silks", "b_silks"),
+    "mask": ("f_mask", "b_mask"),
+    "fabrication": ("f_fab", "b_fab"),
+    "courtyard": ("f_crtyd", "b_crtyd"),
+    "edge": ("edge_cuts", "edge_cuts"),
+}
+_DEFAULT_DRAWING = {
+    "background": ((0, 16, 35, 255), (0, 16, 35, 255)),
+    "grid": ((132, 132, 132, 255), (132, 132, 132, 255)),
+    "silkscreen": ((242, 237, 161, 255), (232, 178, 167, 255)),
+    "mask": ((216, 100, 255, 102), (2, 255, 238, 102)),
+    "fabrication": ((175, 175, 175, 255), (88, 93, 132, 255)),
+    "courtyard": ((255, 38, 226, 255), (38, 233, 255, 255)),
+    "edge": ((208, 210, 205, 255), (208, 210, 205, 255)),
+}
+_CLASSIC_DRAWING = {
+    "background": ((0, 0, 0, 255), (0, 0, 0, 255)),
+    "grid": ((132, 132, 132, 255), (132, 132, 132, 255)),
+    "silkscreen": ((0, 132, 132, 255), (132, 0, 132, 255)),
+    "mask": ((132, 0, 132, 255), (132, 132, 0, 255)),
+    "fabrication": ((132, 132, 132, 255), (0, 0, 132, 255)),
+    "courtyard": ((194, 194, 194, 255), (132, 132, 132, 255)),
+    "edge": ((194, 194, 0, 255), (194, 194, 0, 255)),
+}
 
 
 class PaletteError(RuntimeError):
@@ -328,10 +360,61 @@ def read_stackup_copper_colors(settings_dir: str) -> dict[str, CopperColor]:
         raise PaletteError(f"Invalid KiCad copper color settings. {_GUIDANCE}")
     for layer_name, setting_name in _COPPER_KEYS:
         if setting_name in copper:
-            red, green, blue, alpha = _rgba(
-                copper[setting_name],
-                f"Cannot read the KiCad {layer_name} color. {_GUIDANCE}",
-            )
-            alpha_byte = int((alpha * 255).quantize(Decimal(1), rounding=ROUND_HALF_UP))
-            colors[layer_name] = red, green, blue, alpha_byte
+            colors[layer_name] = _color(copper[setting_name], layer_name)
+    return colors
+
+
+def _color(value: Any, layer_name: str) -> CopperColor:
+    """Decode a layer's saved color, with its alpha as a byte like the others."""
+    message = f"Cannot read the KiCad {layer_name} color. {_GUIDANCE}"
+    red, green, blue, alpha = _rgba(value, message)
+    return (
+        red,
+        green,
+        blue,
+        int((alpha * 255).quantize(Decimal(1), rounding=ROUND_HALF_UP)),
+    )
+
+
+def _saved_drawing(config_dir: Path, name: str, side: int) -> dict[str, Any]:
+    """Return what a custom theme has saved for a side's layers, None where nothing."""
+    _, board = _custom_theme(name, config_dir / "colors")
+    saved = board.get("copper")
+    copper = saved if isinstance(saved, dict) else {}
+    return {
+        "copper": copper.get("fb"[side]),
+        "far copper": copper.get("bf"[side]),
+        **{layer: board.get(keys[side]) for layer, keys in _DRAWING_KEYS.items()},
+    }
+
+
+def read_drawing_colors(settings_dir: str, is_bottom: bool) -> dict[str, CopperColor]:
+    """Read the saved colors of the layers on one side of the board.
+
+    They are named ``copper``, ``far copper`` (the other side's), ``mask``, ``silkscreen``, ``fabrication``,
+    ``courtyard`` and ``edge``, with the ``background`` and its ``grid``. A drawing
+    that is only looked at does without a color that can't be read, and without the
+    whole theme: it has KiCad's default ones instead.
+    """
+    side = int(is_bottom)
+    near, far = (-1, 0) if is_bottom else (0, -1)
+    drawing, copper, saved = _DEFAULT_DRAWING, _DEFAULT_RGB, {}
+    with suppress(PaletteError):
+        config_dir = _settings_directory(settings_dir)
+        name = _selected_theme(config_dir)
+        if name == "_builtin_classic":
+            drawing, copper = _CLASSIC_DRAWING, _CLASSIC_RGB
+        elif name not in _BUILTIN_BACKGROUNDS:
+            saved = _saved_drawing(config_dir, name, side)
+    colors: dict[str, CopperColor] = {
+        "copper": (*copper[near], 255),
+        "far copper": (*copper[far], 255),
+    }
+    colors.update((layer, pair[side]) for layer, pair in drawing.items())
+    for layer, value in saved.items():
+        if value is not None:
+            with suppress(PaletteError):
+                colors[layer] = _color(value, layer)
+    # Nothing lies below the background, whatever opacity a theme gives it.
+    colors["background"] = (*colors["background"][:3], 255)
     return colors

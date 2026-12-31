@@ -185,6 +185,79 @@ def test_the_details_have_the_outline_of_each_part(checking: SimpleNamespace) ->
     assert session.footprints.detail(second.key, ()).part.outline == ()
 
 
+def test_the_view_of_a_part_has_the_board_around_it(
+    checking: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In the colours of its side, and as far as asked."""
+    monkeypatch.setattr(
+        checking.module, "read_drawing_colors", lambda *asked: {"asked": asked}
+    )
+    first, second, beneath = (
+        checking.part(sot23(name), position_nm=(x, 0))
+        for name, x in (("Q1", 0), ("Q2", 10_000_000), ("Q3", 0))
+    )
+    session = checking.session(first, second, replace(beneath, side="bottom"))
+    session.backend.settings_folder = "kicad's folder"
+    _refresh(session)
+    part = session.footprints.detail(first.key, ()).part
+    for reach_mm, pads in ((2.0, 3), (20.0, 6)):
+        view = session.footprints.view(part, reach_mm)
+        lands = [each for each in view.around.shapes if each.layer == "copper"]
+        assert (len(lands), sum(each.is_own for each in lands)) == (pads, 3)
+        assert view.colours == {"asked": ("kicad's folder", False)}
+    part = session.footprints.detail(beneath.key, ()).part
+    assert session.footprints.view(part, 2.0).colours["asked"][1] is True
+
+
+def test_a_part_flipped_since_the_check_has_the_colours_of_its_side(
+    checking: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The board has the last word on where the part is."""
+    monkeypatch.setattr(
+        checking.module, "read_drawing_colors", lambda _folder, is_bottom: is_bottom
+    )
+    record = checking.part(sot23("Q1"))
+    session = checking.session(record)
+    _refresh(session)
+    part = session.footprints.detail("Q1", ()).part
+    session.backend.components = [replace(record, side="bottom")]
+    assert (part.is_bottom, session.footprints.view(part, 2.0).colours) == (False, True)
+
+
+def test_a_board_that_cannot_be_read_leaves_the_part_alone(
+    checking: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The drawing then has the pads the check knows, in the colours of their side."""
+    session = checking.session(checking.part(sot23("Q1")))
+    _refresh(session)
+    part = replace(session.footprints.detail("Q1", ()).part, is_bottom=True)
+    monkeypatch.setattr(
+        checking.module, "read_drawing_colors", lambda _folder, is_bottom: is_bottom
+    )
+
+    def fail(_key: str, _reach_nm: int) -> None:
+        raise RuntimeError("no such call")
+
+    monkeypatch.setattr(session.backend, "surroundings", fail)
+    assert session.footprints.view(part, 2.0) == (None, True)
+    assert "The board around Q1 can't be shown: no such call" in caplog.text
+
+
+def test_another_board_is_not_shown_around_a_part(checking: SimpleNamespace) -> None:
+    """A copy of the board has the same keys. Looking at a part locks nothing."""
+    session = checking.session(checking.part(sot23("Q1")))
+    _refresh(session)
+    part = session.footprints.detail("Q1", ()).part
+    ours = session.backend.board
+    assert session.footprints.view(part, 2.0).around is not None
+    session.backend.board = replace(ours, board_token="a copy of it")
+    assert session.footprints.view(part, 2.0).around is None
+    session.backend.board = ours
+    session.check_board()
+
+
 def test_a_part_of_another_size_has_a_remark(checking: SimpleNamespace) -> None:
     """Its turn stands, and one the user sets ends the remark."""
     part = checking.part(sot23("Q1"))

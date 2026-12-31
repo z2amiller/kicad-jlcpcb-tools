@@ -11,6 +11,10 @@ from typing import Any
 from ... import EditRejected
 from ...records import ComponentEdit, FieldRecord
 
+# KiCad's CORNER_STRATEGY::ROUND_ALL_CORNERS, which keeps the distance everywhere.
+_ROUND_ALL_CORNERS = 4
+_ARC_ERROR_NM = 5_000  # how far the straight pieces of an arc may lie off it
+
 
 class Dialect:
     """One KiCad major's facts, and the operations that differ between majors.
@@ -38,6 +42,8 @@ class Dialect:
       layers. KiCad 7 to 9 have no ``BOARD.SetDesignSettings`` or
       ``FormatBoardToFormatter`` to copy its settings with, and they format
       each item's net as a number, which means nothing in the copy.
+    - ``polygon_modes``: whether KiCad has to be told how thorough to be when it
+      combines polygons.
     """
 
     major: int
@@ -51,6 +57,7 @@ class Dialect:
     padstacks: bool
     holds_variants: bool
     layer_plots: bool
+    polygon_modes: bool
 
     def fields(self, footprint: Any) -> list[FieldRecord]:
         """Read every field of a footprint in KiCad's order, with its visibility.
@@ -74,6 +81,37 @@ class Dialect:
     def polygons_on_board(self, footprint: Any, shape: Any) -> Any:
         """Return a footprint's drawn polygon with its corners where the board has them."""
         return shape.GetPolyShape()
+
+    def corner_radius(self, shape: Any) -> int:
+        """Return the radius of a rectangle's corners in nanometres, 0 for sharp ones."""
+        return 0
+
+    def is_filled(self, shape: Any) -> bool:
+        """Return whether a drawn shape is filled, not only outlined."""
+        return bool(shape.IsFilled())
+
+    def within(self, polygons: Any, box: tuple[int, int, int, int]) -> Any:
+        """Return the part of the polygons in a box (nm), with no holes in them."""
+        left, top, right, bottom = box
+        rectangle = type(polygons)()
+        rectangle.NewOutline()
+        for corner in ((left, top), (right, top), (right, bottom), (left, bottom)):
+            rectangle.Append(*corner)
+        mode = (polygons.PM_FAST,) if self.polygon_modes else ()
+        inside = type(polygons)(polygons)
+        inside.BooleanIntersection(rectangle, *mode)
+        inside.Fracture(*mode)
+        return inside
+
+    def grown(self, polygons: Any, margin: int) -> Any:
+        """Return polygons larger by a margin (nm), or smaller by a negative one.
+
+        They have no holes in them, as what KiCad gives for a pad has none.
+        """
+        larger = type(polygons)(polygons)
+        larger.Inflate(margin, _ROUND_ALL_CORNERS, _ARC_ERROR_NM)
+        larger.Fracture(*((polygons.PM_FAST,) if self.polygon_modes else ()))
+        return larger
 
     def group_board_item(self, pcbnew: Any, group: Any) -> Any:
         """Return the group an item's GetParentGroup() gave as a BOARD_ITEM.

@@ -19,9 +19,11 @@ Line = tuple[Point, ...]
 Outline = tuple[Line, ...]
 Box = tuple[float, float, float, float]
 
-# The pieces of a circle turn by this much.  A quarter turn is a multiple of it, so its
+# The pieces of a circle turn by the first of these that keeps them this close to it: the
+# edge of a board can be a large one.  A quarter turn is a multiple of each, so its
 # outermost points are among the ends of the pieces.
-STEP_DEG = 15
+STEPS_DEG = (15, 5, 1)
+CLOSE_MM = 0.02
 CURVE_PIECES = 12
 ON_PAD_MM = 0.01  # how near a pad's middle a lead ends
 
@@ -82,8 +84,16 @@ def _circle(centre: Point, radius: float) -> Line:
 
 def _around(centre: Point, radius: float, first: float, last: float) -> Line:
     """Return the points of a circle from one angle up to another, in degrees."""
-    steps = range(math.ceil(first / STEP_DEG), math.floor(last / STEP_DEG) + 1)
-    angles = dict.fromkeys((first, *(step * STEP_DEG for step in steps), last))
+    turn = next(
+        (
+            each
+            for each in STEPS_DEG
+            if radius * (1 - math.cos(math.radians(each / 2))) <= CLOSE_MM
+        ),
+        STEPS_DEG[-1],
+    )
+    steps = range(math.ceil(first / turn), math.floor(last / turn) + 1)
+    angles = dict.fromkeys((first, *(step * turn for step in steps), last))
     return tuple(
         (
             centre[0] + radius * math.cos(math.radians(angle)),

@@ -31,6 +31,7 @@ from .jlcfootprint_fetch_support import alias, led, sod323, sot23, two_pads
 from .jlcfootprint_support import FIXTURES, PRO_FIXTURES, recorded
 
 SIZE = (800.0, 600.0)
+OUTLINE_ROLES = ("outline", "fabrication")  # JLC's and yours
 BOARDS = FIXTURES.parent / "boards"
 
 
@@ -42,6 +43,7 @@ def details(tmp_path: Path) -> Callable[..., Any]:
 
 def _centre(shape: Shape) -> tuple[float, float]:
     """Return the middle of a pad."""
+    assert len(shape.at) == 8
     return sum(shape.at[::2]) / 4, sum(shape.at[1::2]) / 4
 
 
@@ -51,8 +53,10 @@ def _in_pairs(at: tuple[float, ...]) -> list[tuple[float, float]]:
 
 
 def _pads(detail: Any, layer: str, **options: Any) -> list[Shape]:
+    """Return the pads of a layer. Yours are copper, JLC's are drawn over it."""
+    role = "copper" if layer == YOURS else "pad"
     shapes = overlay(detail, SIZE, LAYERS, **options).shapes
-    return [each for each in shapes if each.role == "pad" and each.layer == layer]
+    return [each for each in shapes if (each.role, each.layer) == (role, layer)]
 
 
 def _marks(detail: Any, role: str, layer: str) -> list[tuple[float, ...]]:
@@ -60,10 +64,14 @@ def _marks(detail: Any, role: str, layer: str) -> list[tuple[float, ...]]:
     return [each.at for each in shapes if (each.role, each.layer) == (role, layer)]
 
 
-def _middle_of(lines: list[tuple[float, ...]]) -> tuple[float, float]:
-    """Return where lines cross in their middles."""
-    x1, y1, x2, y2 = lines[0]
-    return (x1 + x2) / 2, (y1 + y2) / 2
+def _middle_of(crosses: list[tuple[float, ...]]) -> tuple[float, float]:
+    """Return where the strokes of the one cross meet, which is the middle of both."""
+    (cross,) = crosses
+    left, right, middle, top, bottom = _in_pairs(cross)
+    for start, end in ((left, right), (top, bottom)):
+        assert middle == pytest.approx([sum(axis) / 2 for axis in zip(start, end)])
+        assert math.dist(start, end) == pytest.approx(math.dist(left, right))
+    return middle
 
 
 def _farthest(detail: Any) -> float:
@@ -132,9 +140,9 @@ def test_a_part_the_user_turns_is_drawn_that_way(
     matched = _farthest(details(part, record))
     turned = details(part, record, turn=90)
     assert _farthest(turned) > 2 * matched
-    ((x1, y1, x2, y2), _other) = _marks(turned, "origin", JLC)
+    x, y = _middle_of(_marks(turned, "origin", JLC))
     corners = [axis for pad in _pads(turned, YOURS) for axis in _in_pairs(pad.at)]
-    for middle, axis in (((x1 + x2) / 2, 0), ((y1 + y2) / 2, 1)):
+    for middle, axis in ((x, 0), (y, 1)):
         values = [corner[axis] for corner in corners]
         assert middle == pytest.approx((min(values) + max(values)) / 2)
     same = details(part, record, turn=180)
@@ -159,10 +167,8 @@ def test_a_part_left_to_a_rule_is_drawn_as_the_rule_places_it(
     def across(detail: Any) -> float:
         """Return how far right of your pins 1 JLC's origin is, in widths of a pad."""
         first = _pads(detail, YOURS)[0]
-        ((x1, _y1, x2, _y2), _other) = _marks(detail, "origin", JLC)
-        return ((x1 + x2) / 2 - _centre(first)[0]) / (
-            max(first.at[::2]) - min(first.at[::2])
-        )
+        x, _y = _middle_of(_marks(detail, "origin", JLC))
+        return (x - _centre(first)[0]) / (max(first.at[::2]) - min(first.at[::2]))
 
     assert across(plain) == pytest.approx(0.9375 / 1.475)
     assert across(ruled) == pytest.approx(0.9375 / 1.475)
@@ -181,10 +187,10 @@ def test_showing_a_layer_moves_nothing(details: Callable[..., Any]) -> None:
             each
             for each in everything
             if each.role == "grid"
-            or (OUTLINES if each.role == "outline" else each.layer) in layers
+            or (OUTLINES if each.role in OUTLINE_ROLES else each.layer) in layers
         ]
     for shape in everything:
-        if shape.role in ("pad", "outline"):
+        if shape.role in ("pad", "copper", *OUTLINE_ROLES):
             assert all(0 < x < SIZE[0] for x in shape.at[::2])
             assert all(0 < y < SIZE[1] for y in shape.at[1::2])
 
@@ -199,23 +205,24 @@ def test_the_outlines_lie_around_the_pads_they_belong_to(
     for turn, is_high in ((None, True), (0, True), (90, False), (270, False)):
         detail = details(part, record, turn=turn)
         (theirs,), (yours,) = (
-            _marks(detail, "outline", layer) for layer in (JLC, YOURS)
+            _marks(detail, role, layer)
+            for role, layer in zip(OUTLINE_ROLES, (JLC, YOURS))
         )
         assert len(yours) == 2 * len(box)
         width, height = (max(theirs[i::2]) - min(theirs[i::2]) for i in (0, 1))
         assert (height > width) is is_high
-        ((x, y),) = {_middle_of(_marks(detail, "origin", JLC))}
+        x, y = _middle_of(_marks(detail, "origin", JLC))
         middle = [(max(theirs[i::2]) + min(theirs[i::2])) / 2 for i in (0, 1)]
         assert middle == pytest.approx((x, y), abs=5)
-    # Both are seen where they lie on each other.
+    # JLC's lies on yours, and is as wide at any scale.
     for density in (1.0, 2.0):
-        theirs, yours = (
+        yours, theirs = (
             each
             for each in overlay(detail, SIZE, density=density).shapes
-            if each.role == "outline"
+            if each.role in OUTLINE_ROLES
         )
-        assert (theirs.layer, yours.layer) == (JLC, YOURS)
-        assert (theirs.width, yours.width) == (3 * density, density)
+        assert (yours.layer, theirs.layer) == (YOURS, JLC)
+        assert theirs.width == 3 * density
 
 
 def test_the_marks_tell_the_two_ends_of_a_part_apart(
@@ -235,9 +242,7 @@ def test_the_marks_tell_the_two_ends_of_a_part_apart(
     ((ring_x, _ring_y, _ring),) = _marks(detail, "pin1", JLC)
     assert abs(ring_x - x) > 100
     for layer, pad, side in ((YOURS, x, -1), (JLC, ring_x, 1)):
-        arms = _marks(detail, "plus", layer)
-        assert len(arms) == 2
-        at_x, at_y = _middle_of(arms)
+        at_x, at_y = _middle_of(_marks(detail, "plus", layer))
         # JLC's pin 1 is the anode, and your pin 2.
         assert (at_x == pytest.approx(pad, abs=1)) is (layer == JLC)
         assert (at_y - y) * side > 0, "yours above the pad, JLC's below it"
@@ -250,7 +255,7 @@ def test_both_origins_show_where_they_meet(details: Callable[..., Any]) -> None:
     detail = details(sot23("Q1"), recorded("C2132"))
     shapes = overlay(detail, SIZE).shapes
     layers = [each.layer for each in shapes if each.role == "origin"]
-    assert layers == [JLC, JLC, YOURS, YOURS]
+    assert layers == [JLC, YOURS]
     widths = {each.layer: each.width for each in shapes if each.role == "origin"}
     assert widths[JLC] > widths[YOURS] + 2
     yours, theirs = (
@@ -274,13 +279,13 @@ def test_an_origin_on_pin_1_or_far_from_the_pads_is_seen(
         pad._replace(x=pad.x - first.x + far, y=pad.y - first.y) for pad in part.pads
     )
     detail = details(replace(part, pads=moved))
-    arms = _marks(detail, "origin", YOURS)
-    assert all(0 < x < SIZE[0] for arm in arms for x in arm[::2])
+    (cross,) = _marks(detail, "origin", YOURS)
+    assert all(0 < x < SIZE[0] for x in cross[::2])
     ((x, _y, dot),) = _marks(detail, "pin1", YOURS)
     if not far:
-        assert _middle_of(arms)[0] == pytest.approx(x)
-        ((x1, y1, x2, y2), _other) = arms
-        assert ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5 / 2 > dot + 2
+        middle, end = _middle_of([cross]), _in_pairs(cross)[0]
+        assert middle[0] == pytest.approx(x)
+        assert math.dist(middle, end) > dot + 2
 
 
 def test_jlcs_plus_is_left_out_where_its_drawings_disagree(
@@ -328,22 +333,22 @@ def test_a_plus_needs_two_ends_that_differ(
     """A switch has an A as well, and a diode that works both ways has two."""
     part = two_pads("X1", "C1", "Lib:Two", 1.0, (0.5, 0.5), functions)
     marks = _marks(details(part), "plus", YOURS)
-    assert len(marks) == (2 if side else 0)
-    for left, _top, right, _bottom in marks:
-        assert ("right" if left + right > SIZE[0] else "left") == side
+    assert len(marks) == (1 if side else 0)
+    if side:
+        x, _y = _middle_of(marks)
+        assert ("right" if x > SIZE[0] / 2 else "left") == side
 
 
 def test_a_pad_of_any_angle_keeps_its_shape(details: Callable[..., Any]) -> None:
-    """A pad turned 45 degrees leans the same way on both sides of the board."""
+    """One turned 45 degrees on the board leans as KiCad shows it, on either side."""
     part = two_pads("R1", "C1", "Lib:Leaning", 2.0, (2.0, 0.5))
     pads = tuple(pad._replace(rotation=45.0) for pad in part.pads)
-    top = _pads(details(replace(part, pads=pads)), YOURS)
-    # A mirrored footprint's pads turn the other way.
-    pads = tuple(pad._replace(rotation=-45.0) for pad in part.pads)
-    bottom = _pads(details(replace(part, pads=pads, is_bottom=True)), YOURS)
-    assert [pad.at for pad in top] == [pytest.approx(pad.at) for pad in bottom]
-    (x1, y1), (x2, y2), _, _ = _in_pairs(top[0].at)
-    assert x2 - x1 == pytest.approx(y1 - y2), "the long side rises to the right"
+    for is_bottom in (False, True):
+        shown = _pads(details(replace(part, pads=pads, is_bottom=is_bottom)), YOURS)
+        corners = _in_pairs(shown[0].at)
+        x1, y1 = corners[0]
+        x2, y2 = max(corners[1:4:2], key=lambda at: math.dist(at, corners[0]))
+        assert x2 - x1 == pytest.approx(y1 - y2), "the long side rises to the right"
 
 
 @pytest.mark.parametrize("known", [True, False])
@@ -355,7 +360,7 @@ def test_the_legend_explains_what_is_drawn(
     legend = overlay(detail, SIZE).legend
     assert legend == (
         "Grid: 1 mm. Pin 1: yours a dot, JLC's a magenta ring. "
-        "Positive pad: yours + above it. Origin: yours a thin ×, JLC's a blue ×."
+        "Positive pad: yours + above it. Origin: yours a thin ×, JLC's a bold ×."
         if known
         else "Grid: 1 mm. Pin 1: yours a dot. Positive pad: yours + above it. "
         "Origin: yours a thin ×. JLC's pads are not known."
@@ -371,8 +376,11 @@ def test_the_marks_and_their_lines_grow_with_the_density(
     once, twice = (
         {
             (each.role, each.layer): (
-                each.at[2] if each.kind == "circle" else math.dist(*_in_pairs(each.at)),
+                each.at[2]
+                if each.kind == "circle"
+                else math.dist(*_in_pairs(each.at)[:2]),
                 each.width,
+                each.rim,
             )
             for each in overlay(detail, SIZE, SHOWN_AT_FIRST, density).shapes
             if each.role in ("pin1", "plus", "origin")
@@ -382,10 +390,8 @@ def test_the_marks_and_their_lines_grow_with_the_density(
     assert set(once) == {
         (role, layer) for role in ("pin1", "plus", "origin") for layer in (YOURS, JLC)
     }
-    for mark, (size, width) in once.items():
-        # Your pin 1 is a filled dot, whose line is not seen.
-        grown = width if mark == ("pin1", YOURS) else 2 * width
-        assert twice[mark] == pytest.approx((2 * size, grown)), mark
+    for mark, sizes in once.items():
+        assert twice[mark] == pytest.approx([2 * size for size in sizes]), mark
 
 
 def test_an_origin_outside_the_pads_is_in_the_drawing(

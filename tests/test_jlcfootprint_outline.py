@@ -53,6 +53,18 @@ def test_an_arc_goes_through_its_middle(
     assert outline_box([line]) == pytest.approx(box)
 
 
+@pytest.mark.parametrize("radius", [0.5, 5.0, 50.0, 300.0])
+def test_the_pieces_stay_close_to_a_large_arc(radius: float) -> None:
+    """The edge of a round board is one, and a part can sit a millimetre from it."""
+    ends = [
+        (radius * math.cos(math.radians(angle)), radius * math.sin(math.radians(angle)))
+        for angle in (10, 55, 100)
+    ]
+    line = drawn_line("arc", ends)
+    for (x1, y1), (x2, y2) in zip(line, line[1:]):
+        assert radius - math.hypot((x1 + x2) / 2, (y1 + y2) / 2) < 0.021
+
+
 def test_an_arc_that_ends_where_it_starts_is_a_circle() -> None:
     """KiCad's round diode bridge has its body drawn as one."""
     line = drawn_line("arc", ((-2.0, 2.5), (7.0, 2.5), (-2.0, 2.5)))

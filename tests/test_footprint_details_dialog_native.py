@@ -20,6 +20,17 @@ from .wx_harness import load_siblings
 pytestmark = pytest.mark.native_wx
 
 BARE = (255, 255, 0)  # what the drawing is painted on here, a colour it does not have
+# Of KiCad's layers, each told from the others and from JLC's green and magenta.
+COLOURS = {
+    "background": (0, 0, 40, 255),
+    "grid": (90, 90, 90, 255),
+    "copper": (200, 0, 0, 255),
+    "mask": (0, 0, 255, 102),
+    "silkscreen": (240, 240, 160, 255),
+    "fabrication": (170, 170, 170, 255),
+    "courtyard": (0, 200, 200, 255),
+    "edge": (210, 210, 210, 255),
+}
 
 
 class _Footprints:
@@ -29,6 +40,14 @@ class _Footprints:
         self.folder = folder
         self.asked: list[tuple[Any, ...]] = []
         self.options: dict[str, Any] = {}
+        self.around: Any = None
+        self.colours = COLOURS
+        self.looks: list[tuple[str, float]] = []
+
+    def view(self, part: Any, reach_mm: float) -> SimpleNamespace:
+        """Return the board around the part, which a test can give."""
+        self.looks.append((part.key, reach_mm))
+        return SimpleNamespace(around=self.around, colours=self.colours)
 
     def read(self) -> Any:
         """Return the part as the last request left it."""
@@ -61,10 +80,12 @@ def opened(tmp_path: Path) -> Iterator[Callable[..., None]]:
     def run(
         check: Callable[[SimpleNamespace], None],
         settings: Any = None,
+        around: Any = None,
         **options: Any,
     ) -> None:
         footprints = _Footprints(tmp_path)
         footprints.options = options
+        footprints.around = around
         settings = {} if settings is None else settings
 
         def show(frame: Any, _wx: Any) -> None:
@@ -321,7 +342,9 @@ def test_the_facts_are_there_in_full(opened: Callable[..., None]) -> None:
     opened(check)
 
 
-def _painted(ui: SimpleNamespace, x: float, y: float) -> tuple[int, ...]:
+def _painted(
+    ui: SimpleNamespace, x: float, y: float, colours: Any = None
+) -> tuple[int, ...]:
     """Return the colour the drawing has at a point of the canvas."""
     wx, canvas = ui.wx, ui.dialog.canvas
     bitmap = wx.Bitmap(*canvas.GetClientSize())
@@ -329,71 +352,252 @@ def _painted(ui: SimpleNamespace, x: float, y: float) -> tuple[int, ...]:
     dc.SetBackground(wx.Brush(wx.Colour(*BARE)))
     dc.Clear()
     draw = type(ui.dialog).__init__.__globals__["draw"]
-    draw(dc, canvas.overlay().shapes)
+    draw(dc, canvas.overlay().shapes, colours or COLOURS, canvas.jlc_colour)
     dc.SelectObject(wx.NullBitmap)
     image = bitmap.ConvertToImage()
     at = (round(x), round(y))
     return image.GetRed(*at), image.GetGreen(*at), image.GetBlue(*at)
 
 
-def test_your_outline_is_dashed_and_jlcs_is_blue(opened: Callable[..., None]) -> None:
+def _switch(ui: SimpleNamespace, layer: str, shown: bool) -> None:
+    """Tick the box of a layer, or untick it."""
+    box = ui.dialog.layer_boxes[layer]
+    box.SetValue(shown)
+    event = ui.wx.CommandEvent(ui.wx.wxEVT_CHECKBOX, box.GetId())
+    event.SetInt(int(shown))
+    box.ProcessEvent(event)
+
+
+def _is_near(colour: tuple[int, ...], other: tuple[int, ...]) -> bool:
+    """Return whether two colours look the same."""
+    return all(abs(one - two) < 12 for one, two in zip(colour, other))
+
+
+def test_jlcs_outline_is_dashed_and_yours_is_as_in_kicad(
+    opened: Callable[..., None],
+) -> None:
     """They are told from the pads, and switched together."""
 
     def check(ui: SimpleNamespace) -> None:
         part = replace(ui.dialog.detail.part, outline=(((-1.0, 2.0), (1.0, 2.0)),))
-        ui.dialog.canvas.detail = replace(ui.dialog.detail, part=part)
-        theirs, yours = (
-            shape.at
-            for shape in ui.dialog.canvas.overlay().shapes
-            if shape.role == "outline"
+        ui.dialog.canvas.show(replace(ui.dialog.detail, part=part))
+        shapes = ui.dialog.canvas.overlay().shapes
+        (theirs,) = (each.at for each in shapes if each.role == "outline")
+        ((x1, y1, x2, _y2),) = (
+            each.at for each in shapes if each.role == "fabrication"
         )
-        x, y = (theirs[0] + theirs[2]) / 2, (theirs[1] + theirs[3]) / 2
-        line = _painted(ui, x, y)
-        assert line[2] > line[0] + 200
-        x1, y1, x2, _y2 = yours
-        along = [_painted(ui, x, y1) != BARE for x in range(round(x1), round(x2))]
-        assert 0.2 < sum(along) / len(along) < 0.9
-        box = ui.dialog.layer_boxes["outlines"]
-        box.SetValue(False)
-        event = ui.wx.CommandEvent(ui.wx.wxEVT_CHECKBOX, box.GetId())
-        box.ProcessEvent(event)
-        assert _painted(ui, x, y) != line
-        assert _painted(ui, (x1 + x2) / 2, y1) == BARE
+        middle = (x1 + x2) / 2, y1
+        assert _is_near(_painted(ui, *middle), COLOURS["fabrication"])
+        # The left side of JLC's outline is clear of all pads.
+        left = min(theirs[::2])
+        side = [y for x, y in zip(theirs[::2], theirs[1::2]) if x < left + 1]
+        top, bottom = min(side), max(side)
+        along = [
+            _is_near(_painted(ui, left, y), (77, 255, 136))
+            for y in range(round(top) + 3, round(bottom) - 3, 2)
+        ]
+        assert 0.3 < sum(along) / len(along) < 0.9
+        _switch(ui, "outlines", False)
+        assert _painted(ui, *middle) == BARE
+        assert not any(each.role == "outline" for each in _shown(ui))
 
     opened(check)
 
 
+def _shown(ui: SimpleNamespace) -> list[Any]:
+    """Return the shapes on the canvas."""
+    return ui.dialog.canvas.overlay().shapes
+
+
 def test_a_switched_layer_is_drawn(opened: Callable[..., None]) -> None:
-    """JLC's pads are filled and yours only outlined, each with a switch of its own."""
+    """Your pads show through JLC's, and each has a switch of its own."""
 
     def check(ui: SimpleNamespace) -> None:
-        wx, dialog = ui.wx, ui.dialog
-        canvas = dialog.canvas
+        dialog = ui.dialog
         first = next(
-            shape
-            for shape in canvas.overlay().shapes
-            if (shape.role, shape.layer) == ("pad", "jlc")
+            each for each in _shown(ui) if (each.role, each.layer) == ("pad", "jlc")
         )
         ((x, y, radius),) = (
-            shape.at
-            for shape in canvas.overlay().shapes
-            if (shape.role, shape.layer) == ("pin1", "jlc")
+            each.at for each in _shown(ui) if (each.role, each.layer) == ("pin1", "jlc")
         )
         red, green, blue = _painted(ui, x - radius, y)
         assert min(red, blue) > green + 100, "JLC's pin 1 is magenta"
-        # Clear of the marks in the middle of the pad.
+        # Clear of the marks in the middle of the pad, and on yours.
         x = first.at[0] + (first.at[4] - first.at[0]) * 0.2
         y = first.at[1] + (first.at[5] - first.at[1]) * 0.2
-        assert _painted(ui, x, y) != BARE
+        both = _painted(ui, x, y)
         assert "JLC's a magenta ring" in dialog.legend.GetLabel()
-        for shown in (False, True):
-            box = dialog.layer_boxes["jlc"]
-            box.SetValue(shown)
-            event = wx.CommandEvent(wx.wxEVT_CHECKBOX, box.GetId())
-            event.SetInt(int(shown))
-            box.ProcessEvent(event)
-            assert (_painted(ui, x, y) != BARE) is shown
-            assert ("JLC's a magenta ring" in dialog.legend.GetLabel()) is shown
+        _switch(ui, "jlc", False)
+        assert _is_near(_painted(ui, x, y), COLOURS["copper"])
+        assert "JLC's a magenta ring" not in dialog.legend.GetLabel()
+        _switch(ui, "yours", False)
+        assert _painted(ui, x, y) == BARE
+        _switch(ui, "jlc", True)
+        assert _painted(ui, x, y) not in (BARE, both)
+        _switch(ui, "yours", True)
+        assert _painted(ui, x, y) == both
+        assert "JLC's a magenta ring" in dialog.legend.GetLabel()
+
+    opened(check)
+
+
+def _box(x1: float, y1: float, x2: float, y2: float) -> SimpleNamespace:
+    """Return a polygon as the board has it, its corners in mm."""
+    corners = ((x1, y1), (x2, y1), (x2, y2), (x1, y2))
+    return SimpleNamespace(
+        kind="polygon",
+        points_nm=tuple((round(x * 1e6), round(y * 1e6)) for x, y in corners),
+    )
+
+
+@pytest.mark.parametrize("covers", [102, 255])
+def test_the_board_is_drawn_in_kicads_colours(
+    opened: Callable[..., None], covers: int
+) -> None:
+    """A mask lets the copper through, a hole does not, and both go with their owner.
+
+    The copper shows as well in a theme with a solid mask, as KiCad's classic one is.
+    """
+    colours = {**COLOURS, "mask": (*COLOURS["mask"][:3], covers)}
+
+    def drawn(layer: str, outline: Any, is_filled: bool, is_own: bool) -> Any:
+        return SimpleNamespace(
+            layer=layer,
+            outline=outline,
+            width_nm=0 if is_filled else 100_000,
+            is_filled=is_filled,
+            is_own=is_own,
+        )
+
+    # A SOT-23 has nothing between its pads 1 and 2, which are 1.9 mm apart, nor beside
+    # its pad 3.
+    hole = SimpleNamespace(
+        kind="circle", points_nm=((-1_150_000, 0), (-1_150_000, 100_000))
+    )
+    around = SimpleNamespace(
+        position_nm=(0, 0),
+        orientation_deg=0.0,
+        side="top",
+        shapes=(
+            drawn("copper", _box(-2.2, -0.4, -0.9, 0.4), True, False),
+            drawn("mask", _box(-1.9, -0.4, -1.4, 0.4), True, False),
+            drawn("hole", hole, True, False),
+            drawn("copper", _box(1.0, 0.8, 2.0, 1.2), True, True),
+        ),
+    )
+
+    def check(ui: SimpleNamespace) -> None:
+        shapes = _shown(ui)
+        track, mask, hole, own = (
+            next(each for each in shapes if (each.role, each.layer) == wanted)
+            for wanted in (
+                ("copper", "board"),
+                ("mask", "board"),
+                ("hole", "board"),
+                ("copper", "yours"),
+            )
+        )
+        bare_copper = (track.at[0] + 4, (track.at[1] + track.at[5]) / 2)
+        opening = (mask.at[0] + 4, (mask.at[1] + mask.at[5]) / 2)
+        x, y, radius = hole.at
+        yours = ((own.at[0] + own.at[2]) / 2, (own.at[1] + own.at[5]) / 2)
+        assert _is_near(_painted(ui, *bare_copper, colours), COLOURS["copper"])
+        assert _is_near(_painted(ui, *opening, colours), (120, 0, 102))
+        assert _is_near(_painted(ui, x, y, colours), COLOURS["background"])
+        edge = [
+            min(_painted(ui, x + radius + away, y, colours)) for away in (0, 0.5, 1)
+        ]
+        assert max(edge) > 100, "the hole has a rim"
+        assert _is_near(_painted(ui, *yours, colours), COLOURS["copper"])
+
+        _switch(ui, "board", False)
+        for point in (bare_copper, opening, (x, y)):
+            red, green, _blue = _painted(ui, *point, colours)
+            assert min(red, green) > 180, "no more than a line of the grid is there"
+        assert _is_near(_painted(ui, *yours, colours), COLOURS["copper"])
+
+    opened(check, around=around)
+
+
+def test_lines_over_the_copper(opened: Callable[..., None]) -> None:
+    """A courtyard lets it through, and a line that has no width is a thin one."""
+
+    def line(layer: str, y: float, width_nm: int) -> SimpleNamespace:
+        points = tuple((round(x * 1e6), round(y * 1e6)) for x in (-2.2, -0.9))
+        outline = SimpleNamespace(kind="line", points_nm=points)
+        return SimpleNamespace(
+            layer=layer,
+            outline=outline,
+            width_nm=width_nm,
+            is_filled=False,
+            is_own=False,
+        )
+
+    copper = SimpleNamespace(
+        layer="copper",
+        outline=_box(-2.2, -0.4, -0.9, 0.4),
+        width_nm=0,
+        is_filled=True,
+        is_own=False,
+    )
+    around = SimpleNamespace(
+        position_nm=(0, 0),
+        orientation_deg=0.0,
+        side="top",
+        shapes=(copper, line("courtyard", -0.2, 100_000), line("silkscreen", 0.2, 0)),
+    )
+
+    def check(ui: SimpleNamespace) -> None:
+        shapes = [each for each in _shown(ui) if each.layer == "board"]
+        colours = []
+        for role in ("courtyard", "silkscreen"):
+            ((x1, y, x2, _),) = (each.at for each in shapes if each.role == role)
+            found = [_painted(ui, (x1 + x2) / 2, y + off) for off in (-1, 0)]
+            # Of the two pixels it can be on, the one that is less like the copper.
+            colours.append(max(found, key=lambda colour: colour[1]))
+        courtyard, silkscreen = colours
+        assert _is_near(courtyard, (90, 110, 110))
+        assert silkscreen[1] > 100
+
+    opened(check, around=around)
+
+
+def test_your_marks_show_on_a_light_background(opened: Callable[..., None]) -> None:
+    """KiCad has light themes too."""
+
+    def check(ui: SimpleNamespace) -> None:
+        ((x, y, _radius),) = (
+            each.at
+            for each in _shown(ui)
+            if (each.role, each.layer) == ("pin1", "yours")
+        )
+        light = {**COLOURS, "background": (250, 250, 250, 255)}
+        # The rim is of the background, so the one of a wrong dot is as light.
+        assert max(_painted(ui, x, y, light)) < 40
+        assert min(_painted(ui, x, y)) > 215
+
+    opened(check)
+
+
+def test_the_board_is_read_again_where_the_drawing_reaches_further(
+    opened: Callable[..., None],
+) -> None:
+    """JLC's footprint can arrive while the dialog is open, and be larger than yours."""
+
+    def check(ui: SimpleNamespace) -> None:
+        looks = ui.footprints.looks
+        assert [key for key, _reach in looks] == ["key of Q1"]
+        ui.dialog.refresh()
+        assert len(looks) == 1
+        known = ui.dialog.detail
+        wide = [pad._replace(x=pad.x * 5) for pad in known.comparison.pads]
+        wider = replace(known, comparison=known.comparison._replace(pads=wide))
+        for detail in (wider, known, wider):
+            ui.dialog._read = lambda detail=detail: detail
+            ui.dialog.refresh()
+            assert ui.dialog.canvas.detail is detail
+        assert len(looks) == 2
+        assert looks[1][1] > looks[0][1]
 
     opened(check)
 
@@ -422,22 +626,56 @@ def test_the_marks_are_explained_in_full(
             return dialog.canvas.GetSize().height
 
         below = show(plain)
-        for mark in ("a magenta ring", "+ below it", "a blue ×."):
+        for mark in ("a magenta ring", "+ below it", "a bold ×."):
             assert mark in legend.GetLabel()
         assert show(free) < below
         assert "\nA pad of a free shape" in legend.GetLabel()
 
         # JLC's pads are plain, so the line goes with yours.
-        box = dialog.layer_boxes["yours"]
-        box.SetValue(False)
-        event = ui.wx.CommandEvent(ui.wx.wxEVT_CHECKBOX, box.GetId())
-        event.SetInt(0)
-        box.ProcessEvent(event)
+        _switch(ui, "yours", False)
         pump(ui.wx)
         assert "\n" not in legend.GetLabel()
         assert dialog.canvas.GetSize().height == below
 
     opened(check)
+
+
+@pytest.mark.parametrize(
+    ("kept", "colour"),
+    [
+        ("#3264c8", (50, 100, 200)),
+        *((none, (77, 255, 136)) for none in (None, "", "green", "#12", [1, 2, 3], 5)),
+    ],
+)
+def test_the_user_picks_the_colour_of_jlcs_shapes(
+    opened: Callable[..., None], kept: Any, colour: tuple[int, ...]
+) -> None:
+    """Green on red is hard to tell apart for some; the next part has the same colour."""
+    settings = {"jlcfootprint": {"jlc_colour": kept}}
+
+    def check(ui: SimpleNamespace) -> None:
+        wx, dialog = ui.wx, ui.dialog
+        pad = next(
+            each for each in _shown(ui) if (each.role, each.layer) == ("pad", "jlc")
+        )
+        side = pad.at[0], pad.at[1] + (pad.at[3] - pad.at[1]) * 0.3
+        if side[1] == pad.at[1]:
+            side = pad.at[0], pad.at[1] + (pad.at[5] - pad.at[1]) * 0.3
+        assert tuple(dialog.colour_picker.GetColour())[:3] == colour
+        assert _is_near(_painted(ui, *side), colour)
+        assert settings["jlcfootprint"]["jlc_colour"] == kept, "nothing is picked yet"
+
+        orange = wx.Colour(255, 160, 0)
+        dialog.colour_picker.SetColour(orange)
+        dialog.colour_picker.ProcessEvent(
+            wx.ColourPickerEvent(
+                dialog.colour_picker, dialog.colour_picker.GetId(), orange
+            )
+        )
+        assert _is_near(_painted(ui, *side), (255, 160, 0))
+        assert settings["jlcfootprint"]["jlc_colour"].lower() == "#ffa000"
+
+    opened(check, settings)
 
 
 @pytest.mark.parametrize("kept", [None, [1000, 600], [1, 1], ["wide", 3], [10**9, 5]])

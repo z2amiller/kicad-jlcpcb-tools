@@ -196,6 +196,30 @@ class OutlineShape:
 
 
 @dataclass(frozen=True)
+class DrawnShape:
+    """One shape on a layer of the board, as the PCB editor shows it."""
+
+    # what the layer has: "far copper", the footprint's pads that are only on the other
+    # side | "copper" | "mask", an opening in it | "silkscreen" |
+    # "fabrication" | "courtyard" | "edge" | "hole", which goes through them all
+    layer: str
+    outline: OutlineShape
+    width_nm: int  # of its line, 0 for a filled shape without one
+    is_filled: bool
+    is_own: bool  # whether it is part of the footprint that was asked for
+
+
+@dataclass(frozen=True)
+class Surroundings:
+    """A footprint where the board has it, and what is on its side of the board there."""
+
+    position_nm: tuple[int, int]
+    orientation_deg: float
+    side: str  # "top" | "bottom"
+    shapes: tuple[DrawnShape, ...]
+
+
+@dataclass(frozen=True)
 class ComponentState:
     """A footprint's fields and assembly flags in one variant.
 

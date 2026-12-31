@@ -26,6 +26,7 @@ from ..records import (
     EmptyZone,
     GerberJob,
     OutlineShape,
+    Surroundings,
 )
 from .board_view import SwigBoardView
 from .dialects import select
@@ -39,6 +40,7 @@ from .read import (
     unguarded,
 )
 from .settings import settings_dir
+from .surroundings import read_surroundings
 from .write import apply_edits, edits_needed
 from .zones import read_empty_zones, refill_zones
 
@@ -134,6 +136,10 @@ class SwigBackend:
     def outlines(self, keys: Collection[str]) -> dict[str, tuple[OutlineShape, ...]]:
         """Read what the footprints with these keys have on their fabrication layers."""
         return read_outlines(self._board(), self._dialect, keys)
+
+    def surroundings(self, key: str, reach_nm: int) -> Optional[Surroundings]:  # noqa: UP045
+        """Read what the board has around the footprint with this key, on its side."""
+        return read_surroundings(self._board(), self._dialect, key, reach_nm)
 
     def board_view(
         self,

@@ -25,6 +25,7 @@ from .records import (
     ComponentState,
     CoupledNets,
     CourtyardShape,
+    DrawnShape,
     EmptyZone,
     FieldRecord,
     GerberJob,
@@ -34,6 +35,7 @@ from .records import (
     NetClassSettings,
     OutlineShape,
     PadRecord,
+    Surroundings,
     VariantDefinition,
     VariantRecord,
     component_state,
@@ -317,6 +319,21 @@ class BoardBackend(BoardOutput, Protocol):
         """
         ...
 
+    def surroundings(self, key: str, reach_nm: int) -> Optional[Surroundings]:  # noqa: UP045
+        """Read what the board has around the footprint with this key.
+
+        That is every shape on the footprint's own side that touches the box around
+        the footprint, grown by ``reach_nm`` on each side: copper, openings in the
+        solder mask, the drawings of footprints and of the board, the board's edge
+        and holes. The footprint's own pads are there from both sides, since an edge
+        connector is soldered on both; those on the other side are "far copper". A copper pour ends at that box. Texts, dimensions, tables
+        and barcodes are left out, and so are openings in the mask over tracks, vias
+        and pours. None if the board doesn't have the footprint.
+
+        Raise BoardChanged when no board is open.
+        """
+        ...
+
     def board_view(
         self,
         variant: str,
@@ -424,6 +441,7 @@ __all__ = [
     "ComponentState",
     "CoupledNets",
     "CourtyardShape",
+    "DrawnShape",
     "EditRecoveryFailed",
     "EditRejected",
     "EmptyZone",
@@ -436,6 +454,7 @@ __all__ = [
     "OutlineShape",
     "PadRecord",
     "StaleTarget",
+    "Surroundings",
     "Unsupported",
     "VariantDefinition",
     "VariantRecord",

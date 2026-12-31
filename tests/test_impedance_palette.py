@@ -10,6 +10,7 @@ import pytest
 from impedance.palette import (
     PaletteError,
     ThemeContext,
+    read_drawing_colors,
     read_stackup_copper_colors,
     read_theme_context,
     read_theme_files,
@@ -403,3 +404,71 @@ def test_missing_selected_copper_theme_does_not_fall_back(tmp_path: Path) -> Non
     _select(tmp_path, "missing")
     with pytest.raises(PaletteError, match="theme"):
         read_stackup_copper_colors(str(tmp_path))
+
+
+DEFAULT_FRONT = {
+    "background": (0, 16, 35, 255),
+    "grid": (132, 132, 132, 255),
+    "copper": (200, 52, 52, 255),
+    "far copper": (77, 127, 196, 255),
+    "mask": (216, 100, 255, 102),
+    "silkscreen": (242, 237, 161, 255),
+    "fabrication": (175, 175, 175, 255),
+    "courtyard": (255, 38, 226, 255),
+    "edge": (208, 210, 205, 255),
+}
+
+
+def test_each_side_of_the_board_is_drawn_in_its_own_colours(tmp_path: Path) -> None:
+    """Both built-in themes have other colours for the back."""
+    _select(tmp_path, "_builtin_default")
+    assert read_drawing_colors(str(tmp_path), False) == DEFAULT_FRONT
+    back = read_drawing_colors(str(tmp_path), True)
+    assert back.keys() == DEFAULT_FRONT.keys()
+    assert (back["copper"], back["mask"]) == ((77, 127, 196, 255), (2, 255, 238, 102))
+    assert back["far copper"] == DEFAULT_FRONT["copper"]
+    _select(tmp_path, "_builtin_classic")
+    front, back = (read_drawing_colors(str(tmp_path), side) for side in (False, True))
+    assert front.keys() == back.keys() == DEFAULT_FRONT.keys()
+    assert front["background"] == back["background"] == (0, 0, 0, 255)
+    assert (front["copper"], back["copper"]) == ((132, 0, 0, 255), (0, 132, 0, 255))
+
+
+def test_a_drawing_has_the_colours_of_the_users_theme(tmp_path: Path) -> None:
+    """A colour the theme leaves out is the default theme's."""
+    _select(tmp_path, "mine")
+    board = {
+        # As solid as KiCad paints it.
+        "background": "rgba(255, 255, 255, 0.5)",
+        "copper": {"f": "rgb(1, 2, 3)", "b": "rgb(4, 5, 6)"},
+        "b_mask": "rgba(7, 8, 9, 0.5)",
+        "f_silks": "#0a0b0c",
+    }
+    _write(tmp_path / "colors" / "mine.json", {"board": board})
+    white = (255, 255, 255, 255)
+    assert read_drawing_colors(str(tmp_path), False) == {
+        **DEFAULT_FRONT,
+        "background": white,
+        "copper": (1, 2, 3, 255),
+        "far copper": (4, 5, 6, 255),
+        "silkscreen": (10, 11, 12, 255),
+    }
+    back = read_drawing_colors(str(tmp_path), True)
+    assert (back["background"], back["copper"]) == (white, (4, 5, 6, 255))
+    assert back["mask"] == (7, 8, 9, 128)
+
+
+@pytest.mark.parametrize(
+    "theme",
+    [None, {"board": 1}, {"board": {"copper": 1, "f_mask": "violet"}}, "not a theme"],
+)
+def test_a_theme_that_cannot_be_read_leaves_the_default_colours(
+    tmp_path: Path, theme: Any
+) -> None:
+    """The drawing is only looked at, so it does not stop at that."""
+    assert read_drawing_colors("", False) == DEFAULT_FRONT
+    assert read_drawing_colors(str(tmp_path), False) == DEFAULT_FRONT
+    _select(tmp_path, "mine")
+    if theme is not None:
+        _write(tmp_path / "colors" / "mine.json", theme)
+    assert read_drawing_colors(str(tmp_path), False) == DEFAULT_FRONT
