@@ -168,6 +168,23 @@ def test_the_details_place_a_part_at_jlcs_origin_as_the_cpl_does(
         assert placed == [exact, False]
 
 
+def test_the_details_have_the_outline_of_each_part(checking: SimpleNamespace) -> None:
+    """Read with the board, so showing the details again asks KiCad for nothing."""
+    first, second = (checking.part(sot23(name)) for name in ("Q1", "Q2"))
+    session = checking.session(first, second)
+    backend = session.backend
+    x, y = first.position_nm
+    shape = checking.app.api.OutlineShape(
+        "line", ((x - 1_000_000, y), (x + 1_000_000, y + 500_000))
+    )
+    backend.fabrication = {first.key: (shape,)}
+    _refresh(session)
+    backend.fabrication = {}
+    (line,) = session.footprints.detail(first.key, ()).part.outline
+    assert [axis for point in line for axis in point] == pytest.approx([-1, 0, 1, 0.5])
+    assert session.footprints.detail(second.key, ()).part.outline == ()
+
+
 def test_a_part_gone_from_the_board_has_no_details(checking: SimpleNamespace) -> None:
     """The list still has it until it is filled again."""
     session = checking.session(checking.part(sot23("Q1")))

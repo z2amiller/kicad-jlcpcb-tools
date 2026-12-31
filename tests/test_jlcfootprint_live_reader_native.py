@@ -57,12 +57,12 @@ def test_the_live_reader_agrees_with_the_board_file(
     pro: bool,
     footprints: int,
 ) -> None:
-    """Every footprint's pads, courtyard, key and verdict agree between the two readers."""
+    """Every footprint's pads, courtyard, outline, key and verdict agree between the two readers."""
     pcbnew = native_bindings.pcbnew
     path = BOARDS / board
     result = checker.compare(
         path,
-        checker.read_components(pcbnew, path),
+        checker.read_parts(pcbnew, path),
         pro_fixtures=PRO_FIXTURES if pro else None,
     )
     assert result.agrees, "\n".join([*result.lines, result.summary()])
@@ -116,7 +116,7 @@ def test_a_flipped_footprint_keeps_its_pads_lands_and_key(
     so both readers read the land on the footprint's own side: the 1 mm square
     on either side, never the 2 mm circle. Both readings of the saved board agree.
     """
-    from jlcfootprint.kicad_adapter import board_part  # noqa: PLC0415
+
     from kicad_backend.swig.dialects import select  # noqa: PLC0415
 
     pcbnew = native_bindings.pcbnew
@@ -128,10 +128,10 @@ def test_a_flipped_footprint_keeps_its_pads_lands_and_key(
             footprint.SetLayerAndFlip(pcbnew.B_Cu)
         path = tmp_path / f"{side}.kicad_pcb"
         pcbnew.SaveBoard(str(path), board)
-        components = checker.read_components(pcbnew, path)
-        result = checker.compare(path, components)
+        live = checker.read_parts(pcbnew, path)
+        result = checker.compare(path, live)
         assert result.agrees, "\n".join([*result.lines, result.summary()])
-        (parts[side],) = (board_part(component) for component in components)
+        (parts[side],) = live
 
     top, bottom = parts["top"], parts["bottom"]
     assert (top.is_bottom, bottom.is_bottom) == (False, True)

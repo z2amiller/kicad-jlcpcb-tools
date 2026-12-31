@@ -218,7 +218,11 @@ class Footprints:
             for component in board.components
             if is_listed(component.reference)
         ]
-        parts = {component.key: board_part(component) for component in listed}
+        drawn = self.session.backend.outlines([each.key for each in listed])
+        parts = {
+            component.key: board_part(component, drawn.get(component.key, ()))
+            for component in listed
+        }
         self._listed = parts
         self._placed = [
             parts[component.key] for component in listed if is_placed(component)

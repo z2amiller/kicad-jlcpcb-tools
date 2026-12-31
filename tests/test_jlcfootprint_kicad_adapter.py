@@ -14,6 +14,7 @@ from jlcfootprint.kicad_adapter import (
     is_soldered,
     lcsc_value,
 )
+from jlcfootprint.outline import outline_box
 from jlcfootprint.verdicts import verdict_key
 
 from .wx_harness import load_siblings
@@ -396,3 +397,35 @@ def test_footprint_courtyard_unrotates_and_mirrors(backend):
     )
     assert footprint_courtyard(bottom) == pytest.approx((-1.0, -3.0, 1.0, 1.0))
     assert footprint_courtyard(footprint(fake, "U3", [])) is None
+
+
+@pytest.mark.parametrize("bottom", [False, True])
+@pytest.mark.parametrize("orientation", [0.0, 90.0, 30.0])
+def test_the_outline_returns_to_the_frame_of_the_pads(backend, orientation, bottom):
+    """A turned part on either side has the lines of one that is not."""
+    shape = backend.records.OutlineShape
+    drawn = (
+        ("line", ((-1.0, 0.5), (1.0, 0.5))),
+        ("arc", ((-1.0, 0.0), (0.0, -1.0), (1.0, 0.0))),
+        ("polygon", ((0.0, 0.0), (2.0, 0.0), (2.0, 1.0))),
+    )
+    component = backend.fake.component(
+        "U1",
+        position_nm=ANCHOR,
+        orientation_deg=orientation,
+        side="bottom" if bottom else "top",
+    )
+    shapes = [
+        shape(kind, tuple(placed(point, orientation, bottom) for point in points))
+        for kind, points in drawn
+    ]
+    line, arc, polygon = board_part(component, shapes).outline
+    for found, points in (
+        (line, drawn[0][1]),
+        (polygon, (*drawn[2][1], drawn[2][1][0])),
+    ):
+        assert len(found) == len(points)
+        for at, expected in zip(found, points):
+            assert at == pytest.approx(expected, abs=1e-5)
+    assert outline_box([arc]) == pytest.approx((-1.0, -1.0, 1.0, 0.0), abs=1e-5)
+    assert board_part(component).outline == ()

@@ -9,6 +9,7 @@ from jlcfootprint.drawing import (
     Segment,
     drawing_marks,
     footprint_bars,
+    footprint_body,
     footprint_body_box,
     footprint_edges,
     footprint_pads,
@@ -258,6 +259,7 @@ def test_body_box_pro_and_classic_agree():
 def test_body_box_absent_or_curved():
     """No layer-48 record, or one drawn with arcs, gives no box; malformed lines are skipped."""
     assert footprint_body_box(TWO_PADS) is None
+    assert footprint_body(TWO_PADS) == ()
     arc = ['["POLY","e4",0,"",48,2,[-10,-10,"L",10,-10,"A",10,10,0,0,1,-10,10],0]']
     assert footprint_body_box(arc) is None
     # A command the reader does not know is not boxed either: its numbers may not be points.
@@ -268,6 +270,18 @@ def test_body_box_absent_or_curved():
     # A body drawn partly with a curve is boxed by its straight records, which can only
     # understate it: the separate arc here is left out.
     assert footprint_body_box(straight + arc) == footprint_body_box(straight)
+
+
+def test_the_body_is_drawn_as_a_closed_line():
+    """In millimetres with Y down, whether or not the drawing repeats its first point."""
+    corners = [-100, -50, "L", 100, -50, 100, 50, -100, 50]
+    expected = [(-2.54, 1.27), (2.54, 1.27), (2.54, -1.27), (-2.54, -1.27)]
+    for points in (corners, [*corners, -100, -50]):
+        (line,) = footprint_body([["POLY", "e4", 0, "", 48, 2, points, 0]])
+        assert len(line) == 5
+        assert line[0] == line[-1]
+        for found, at in zip(line, expected):
+            assert found == pytest.approx(at)
 
 
 def test_a_classic_drawing_must_be_given_its_origin():

@@ -34,6 +34,7 @@ from .easyeda_parse import (
     pro_points_straight,
 )
 from .geometry import EASYEDA_UNIT_MM, normal_number
+from .outline import Box, Outline, Point, outline_box
 from .records import DrawingMarks
 
 # Drawing layers that carry polarity marks, by format: the top silkscreen and the
@@ -381,17 +382,17 @@ def footprint_edges(shapes: list[Any]) -> list[Segment]:
     return _footprint_primitives(shapes)[1]
 
 
-def _body_boxes(shapes: list[Any]) -> list[tuple[float, float, float, float]]:
-    """Return the boxes of the body-outline records in the drawing's own units.
+def _body_lines(shapes: list[Any]) -> list[list[Point]]:
+    """Return the body-outline records as lines in the drawing's own units.
 
-    Only straight outlines are boxed: a Pro ``POLY`` or ``FILL`` whose points are
+    Only straight outlines are read: a Pro ``POLY`` or ``FILL`` whose points are
     straight segments (:func:`jlcfootprint.easyeda_parse.pro_points_straight`), a
     classic ``SOLIDREGION``.  Any other record on the body layer, an arc, a circle
-    or a curved outline, is left out, so a body drawn partly with them gives the
-    box of its straight records.  That box can only understate the body, so the
+    or a curved outline, is left out, so a body drawn partly with them gives its
+    straight records.  Their box can only understate the body, so the
     courtyard caveat it feeds never reports an overhang the body does not have.
     """
-    boxes: list[tuple[float, float, float, float]] = []
+    lines: list[list[Point]] = []
     if is_pro(shapes):
         for record in _pro_records(shapes):
             if len(record) < 5 or record[4] != _PRO_BODY_LAYER:
@@ -403,57 +404,60 @@ def _body_boxes(shapes: list[Any]) -> list[tuple[float, float, float, float]]:
                 points = rings[0] if rings and isinstance(rings[0], list) else rings
             else:
                 continue
-            if not pro_points_straight(points):
-                continue
-            box = _box_of(_numbers(points))
-            if box:
-                boxes.append(box)
-        return boxes
+            if pro_points_straight(points):
+                lines.append(_points(_numbers(points)))
+        return [line for line in lines if len(line) > 1]
     for shape in shapes:
         if not isinstance(shape, str) or not shape.startswith("SOLIDREGION~"):
             continue
         parts = _classic_fields(shape)
         if len(parts) < 4 or parts[1] != _CLASSIC_BODY_LAYER:
             continue
-        numbers = _classic_path_numbers(parts[3])
-        box = _box_of(numbers) if numbers else None
-        if box:
-            boxes.append(box)
-    return boxes
+        lines.append(_points(_classic_path_numbers(parts[3]) or []))
+    return [line for line in lines if len(line) > 1]
 
 
-def footprint_body_box(
+def _points(numbers: list[float]) -> list[Point]:
+    """Return x/y pairs as points, the first one again at the end of an open line."""
+    points = list(zip(numbers[0::2], numbers[1::2]))
+    return points if points[:1] == points[-1:] else [*points, points[0]]
+
+
+def footprint_body(
     shapes: list[Any], origin: Optional[tuple[float, float]] = None
-) -> Optional[tuple[float, float, float, float]]:
-    """Return the body outline's box in millimetres in the footprint's pad frame, or None.
+) -> Outline:
+    """Return the body outline in millimetres in the footprint's pad frame.
 
     Pro drawings are in mils with Y up about the footprint origin; classic drawings
     are in canvas units with Y down about ``origin`` (the ``head`` x/y that the pad
     parser subtracts, ``ComponentRecord.footprint_origin``).  A classic drawing must
-    be given it: a box about (0, 0) would sit a metre or so away from the pads.  A
+    be given it: a body about (0, 0) would sit a metre or so away from the pads.  A
     Pro drawing has no such origin and ignores the argument.  The result has
     KiCad's Y-down sense, like the pads that
     :func:`jlcfootprint.geometry.easyeda_pads_to_mm` produces.
     """
-    boxes = _body_boxes(shapes)
-    if not boxes:
-        return None
-    x1 = min(box[0] for box in boxes)
-    y1 = min(box[1] for box in boxes)
-    x2 = max(box[2] for box in boxes)
-    y2 = max(box[3] for box in boxes)
+    lines = _body_lines(shapes)
+    if not lines:
+        return ()
     if is_pro(shapes):
         scale = EASYEDA_UNIT_MM / PRO_MILS_PER_CANVAS_UNIT
-        return (x1 * scale, -y2 * scale, x2 * scale, -y1 * scale)
+        return tuple(tuple((x * scale, -y * scale) for x, y in line) for line in lines)
     if origin is None:
         raise ValueError("a classic footprint drawing needs its origin (the head x/y)")
-    ox, oy = origin
-    return (
-        (x1 - ox) * EASYEDA_UNIT_MM,
-        (y1 - oy) * EASYEDA_UNIT_MM,
-        (x2 - ox) * EASYEDA_UNIT_MM,
-        (y2 - oy) * EASYEDA_UNIT_MM,
+    left, top = origin
+    return tuple(
+        tuple(
+            ((x - left) * EASYEDA_UNIT_MM, (y - top) * EASYEDA_UNIT_MM) for x, y in line
+        )
+        for line in lines
     )
+
+
+def footprint_body_box(
+    shapes: list[Any], origin: Optional[tuple[float, float]] = None
+) -> Optional[Box]:
+    """Return the box around ``footprint_body``, None without one."""
+    return outline_box(footprint_body(shapes, origin))
 
 
 # ---------------------------------------------------------------------------
