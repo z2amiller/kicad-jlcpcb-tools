@@ -103,7 +103,8 @@ def test_the_facts_name_both_footprints(
 ) -> None:
     """The board's, EasyEDA's, and how the two compare."""
     monkeypatch.setattr(time, "localtime", time.gmtime)
-    detail = details(sot23("Q1"), recorded("C2132"))
+    box = ((-0.65, -1.45), (0.65, -1.45), (0.65, 1.45), (-0.65, 1.45))
+    detail = details(replace(sot23("Q1"), outline=(box,)), recorded("C2132"))
     assert your_facts(detail) == [
         ("Footprint", "Package_TO_SOT_SMD:SOT-23"),
         ("Pads", "3"),
@@ -112,24 +113,51 @@ def test_the_facts_name_both_footprints(
         ("Origin", "the middle of your pads"),
         ("Side", "top"),
         ("Courtyard", "none"),
+        ("Part outline", "1.30 x 2.90 mm"),
     ]
     theirs = dict(jlc_facts(detail))
     assert theirs["Footprint"] == "SOT-23-3_L2.9-W1.6-P1.90-LS2.8-BR"
     assert theirs["Pins"] == "1 = B, 2 = E, 3 = C"
     assert theirs["Marked +"] == "nothing"
     assert theirs["Origin"] == "0.10 mm right from the middle of your pads"
+    assert theirs["Part outline"] == "1.60 x 2.92 mm"
     assert theirs["Fetched"] == "1970-01-01 00:16"
     compared = dict(comparison_facts(detail))
     assert compared["Turn"] == "180° by the pads' positions"
     assert compared["Confidence"] == "high"
     assert compared["Turn by JLC's name"] == "180°"
     assert compared["Overlap"].endswith("at worst")
+    assert compared["JLC's outline"] == "123% as wide as yours and 101% as high"
     bottom = details(
         replace(sot23("Q1", is_bottom=True), courtyard=(-1.0, -2.0, 1.0, 2.5)),
         recorded("C2132"),
     )
     assert dict(your_facts(bottom))["Side"] == "bottom, drawn as seen from there"
     assert dict(your_facts(bottom))["Courtyard"] == "2.00 x 4.50 mm"
+
+
+def test_the_outlines_are_compared_as_they_are_drawn(
+    details: Callable[..., Any],
+) -> None:
+    """JLC's is turned with its pads, so its width is that of the drawing."""
+    lying = ((-1.0, -0.5), (1.0, -0.5), (1.0, 0.5), (-1.0, 0.5))
+    part, record = replace(sot23("Q1"), outline=(lying,)), recorded("C2132")
+    upright = dict(comparison_facts(details(part, record)))["JLC's outline"]
+    assert upright == "80% as wide as yours and 292% as high"
+    turned = dict(comparison_facts(details(part, record, turn=90)))["JLC's outline"]
+    assert turned == "146% as wide as yours and 160% as high"
+
+
+@pytest.mark.parametrize("outline", [(), (((0.0, 0.0), (1.0, 0.0)),)])
+def test_without_two_outlines_nothing_is_compared(
+    details: Callable[..., Any], outline: tuple[Any, ...]
+) -> None:
+    """Some footprints draw nothing there, or only a line."""
+    detail = details(replace(sot23("Q1"), outline=outline), recorded("C2132"))
+    assert "JLC's outline" not in dict(comparison_facts(detail))
+    bare = replace(detail, comparison=detail.comparison._replace(body=()))
+    assert dict(jlc_facts(bare))["Part outline"] == "none"
+    assert "JLC's outline" not in dict(comparison_facts(bare))
 
 
 def test_where_your_origin_lies(details: Callable[..., Any]) -> None:

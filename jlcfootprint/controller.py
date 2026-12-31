@@ -30,11 +30,12 @@ import time
 from typing import Any, NamedTuple, Optional
 
 from .cache import Cache
-from .drawing import drawing_marks
+from .drawing import drawing_marks, footprint_body
 from .easyeda_client import FOOTPRINT, SYMBOL, EasyEdaClient
 from .easyeda_parse import ComponentRecord
 from .geometry import Pad, easyeda_pads_to_mm
 from .kicad_adapter import BoardPart
+from .outline import Outline
 from .records import DrawingMarks
 from .resolver import Verdict
 from .resolving import resolve_record
@@ -102,6 +103,7 @@ class Comparison(NamedTuple):
     fetched_at: int = 0  # when its footprint was, or the part if it has none
     pads: tuple[Pad, ...] = ()  # JLC's, in mm
     marks: Optional[DrawingMarks] = None
+    body: Outline = ()  # of the part, as JLC's footprint draws it, in mm
     solved: Optional[Verdict] = None
     problem: str = ""  # why the cache can't be read
 
@@ -265,6 +267,7 @@ class FootprintCheck:
                     record.footprint_shapes,
                     record.footprint_origin,
                 ),
+                body=footprint_body(record.footprint_shapes, record.footprint_origin),
                 solved=resolve_record(
                     part.pads, part.footprint_name, record, part.courtyard
                 ),

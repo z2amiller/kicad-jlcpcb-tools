@@ -17,6 +17,7 @@ from jlcfootprint.overlay import (
     JLC,
     JLC_UNTURNED,
     LAYERS,
+    OUTLINES,
     SHOWN_AT_FIRST,
     YOURS,
     Shape,
@@ -170,17 +171,51 @@ def test_a_part_left_to_a_rule_is_drawn_as_the_rule_places_it(
 
 def test_showing_a_layer_moves_nothing(details: Callable[..., Any]) -> None:
     """The scale leaves room for what is hidden, so the eye can compare."""
-    detail = details(sot23("Q1"), recorded("C2132"))
+    # As long as the canvas is high, and wider than the pads.
+    line = ((-4.0, -1.0), (5.0, 2.0))
+    detail = details(replace(sot23("Q1"), outline=(line,)), recorded("C2132"))
     everything = overlay(detail, SIZE, LAYERS).shapes
-    for layers in ((), (YOURS,), (YOURS, JLC)):
+    for layers in ((), (YOURS,), (YOURS, JLC), (OUTLINES,), (JLC, OUTLINES)):
         some = overlay(detail, SIZE, layers).shapes
         assert some == [
-            each for each in everything if each.layer in layers or each.role == "grid"
+            each
+            for each in everything
+            if each.role == "grid"
+            or (OUTLINES if each.role == "outline" else each.layer) in layers
         ]
     for shape in everything:
-        if shape.role == "pad":
+        if shape.role in ("pad", "outline"):
             assert all(0 < x < SIZE[0] for x in shape.at[::2])
             assert all(0 < y < SIZE[1] for y in shape.at[1::2])
+
+
+def test_the_outlines_lie_around_the_pads_they_belong_to(
+    details: Callable[..., Any],
+) -> None:
+    """JLC's is turned and moved with its pads, and yours is where KiCad has it."""
+    box = ((-0.65, -1.45), (0.65, -1.45), (0.65, 1.45), (-0.65, 1.45), (-0.65, -1.45))
+    part, record = replace(sot23("Q1"), outline=(box,)), recorded("C2132")
+    # A SOT-23 is higher than wide until it is turned.
+    for turn, is_high in ((None, True), (0, True), (90, False), (270, False)):
+        detail = details(part, record, turn=turn)
+        (theirs,), (yours,) = (
+            _marks(detail, "outline", layer) for layer in (JLC, YOURS)
+        )
+        assert len(yours) == 2 * len(box)
+        width, height = (max(theirs[i::2]) - min(theirs[i::2]) for i in (0, 1))
+        assert (height > width) is is_high
+        ((x, y),) = {_middle_of(_marks(detail, "origin", JLC))}
+        middle = [(max(theirs[i::2]) + min(theirs[i::2])) / 2 for i in (0, 1)]
+        assert middle == pytest.approx((x, y), abs=5)
+    # Both are seen where they lie on each other.
+    for density in (1.0, 2.0):
+        theirs, yours = (
+            each
+            for each in overlay(detail, SIZE, density=density).shapes
+            if each.role == "outline"
+        )
+        assert (theirs.layer, yours.layer) == (JLC, YOURS)
+        assert (theirs.width, yours.width) == (3 * density, density)
 
 
 def test_the_marks_tell_the_two_ends_of_a_part_apart(

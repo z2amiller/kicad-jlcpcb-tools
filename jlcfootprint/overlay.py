@@ -1,4 +1,4 @@
-"""The drawing of the details dialog: your pads and JLC's over each other.
+"""The drawing of the details dialog: your footprint and JLC's over each other.
 
 ``overlay`` works out every shape in the pixels of the canvas, so the dialog only
 gives them colours.
@@ -7,7 +7,8 @@ Everything is drawn in the frame of the KiCad footprint, in mm with Y down, so a
 on the bottom is seen from there.  JLC's pads are turned as the CPL turns the part.
 With the turn the comparison found they lie where it fits them best.  With another one,
 the user's own or a correction rule's, they lie where the CPL puts them: JLC's origin is
-in the middle of your pads, moved by the rule.
+in the middle of your pads, moved by the rule.  JLC's outline of the part goes with its
+pads.
 """
 
 from __future__ import annotations
@@ -16,18 +17,20 @@ from collections.abc import Collection, Iterable
 import math
 from typing import NamedTuple, Optional
 
-from .detail import KICAD_ORIGIN, PartDetail, Point
+from .detail import KICAD_ORIGIN, PartDetail
 from .fit import centreless
 from .geometry import Pad, pad_geom, rotate
 from .kicad_adapter import BoardPart
+from .outline import Point
 from .polarity import function_terminals, terminal_of
 
 # What can be shown.
 YOURS = "yours"
 JLC = "jlc"
 JLC_UNTURNED = "jlc_unturned"
-LAYERS = (YOURS, JLC, JLC_UNTURNED)
-SHOWN_AT_FIRST = (YOURS, JLC)
+OUTLINES = "outlines"
+LAYERS = (YOURS, JLC, JLC_UNTURNED, OUTLINES)
+SHOWN_AT_FIRST = (YOURS, JLC, OUTLINES)
 
 MARGIN = 0.15  # around all the pads, as a part of their size
 GRIDS_MM = (0.5, 1.0, 2.0, 5.0, 10.0, 20.0)
@@ -42,15 +45,17 @@ GAP = 5.0  # between a pad and its plus
 # pin 1.  JLC's origin is the wider one and lies below, so both show where they meet.
 ORIGIN_ARM = 8.0
 JLC_ORIGIN_WIDTH = 4.0
+# As with the origins, where the two outlines meet.
+JLC_OUTLINE_WIDTH = 3.0
 
 
 class Shape(NamedTuple):
     """One shape on the canvas.
 
     ``at`` is the four corners of a ``pad``, the centre and the radius of a
-    ``circle``, or both ends of a ``line``: x and y by turns.  ``role`` says what it
-    stands for: ``pad``, ``grid``, ``pin1``, ``plus`` or ``origin``.  ``width`` is that
-    of its lines.
+    ``circle``, or the points along a ``line``: x and y by turns.  ``role`` says what it
+    stands for: ``pad``, ``grid``, ``pin1``, ``plus``, ``origin`` or ``outline``.
+    ``width`` is that of its lines.
     """
 
     kind: str
@@ -107,7 +112,7 @@ def overlay(
     layers: Collection[str] = SHOWN_AT_FIRST,
     density: float = 1.0,
 ) -> Overlay:
-    """Return the drawing for a canvas of ``size`` pixels, with ``layers`` of the pads.
+    """Return the drawing for a canvas of ``size`` pixels, with these ``layers``.
 
     The scale leaves room for every layer, shown or not, so the drawing stays where
     it is when one is switched.  ``density`` is the pixels per pixel of a normal
@@ -126,7 +131,9 @@ def overlay(
     corners = [
         corner for each in pads.values() for pad in each for corner in _corners(pad)
     ]
-    middle, extent = _around([*corners, *origins.values()])
+    outlines = {JLC: detail.body, YOURS: detail.part.outline}
+    along = [point for each in outlines.values() for line in each for point in line]
+    middle, extent = _around([*corners, *along, *origins.values()])
     scale = min(size[0] / extent[0], size[1] / extent[1])
 
     def at(x: float, y: float) -> Point:
@@ -143,6 +150,12 @@ def overlay(
         for pad in each:
             corners = [axis for corner in _corners(pad) for axis in at(*corner)]
             shapes.append(Shape("pad", "pad", layer, tuple(corners)))
+    for layer, width in ((JLC, JLC_OUTLINE_WIDTH), (YOURS, 1.0)):
+        for line in outlines[layer] if OUTLINES in layers else ():
+            points = [axis for point in line for axis in at(*point)]
+            shapes.append(
+                Shape("line", "outline", layer, tuple(points), width * density)
+            )
     positive = {
         YOURS: _your_positive(detail),
         JLC: _jlc_positive(detail),

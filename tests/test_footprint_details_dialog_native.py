@@ -336,6 +336,33 @@ def _painted(ui: SimpleNamespace, x: float, y: float) -> tuple[int, ...]:
     return image.GetRed(*at), image.GetGreen(*at), image.GetBlue(*at)
 
 
+def test_your_outline_is_dashed_and_jlcs_is_blue(opened: Callable[..., None]) -> None:
+    """They are told from the pads, and switched together."""
+
+    def check(ui: SimpleNamespace) -> None:
+        part = replace(ui.dialog.detail.part, outline=(((-1.0, 2.0), (1.0, 2.0)),))
+        ui.dialog.canvas.detail = replace(ui.dialog.detail, part=part)
+        theirs, yours = (
+            shape.at
+            for shape in ui.dialog.canvas.overlay().shapes
+            if shape.role == "outline"
+        )
+        x, y = (theirs[0] + theirs[2]) / 2, (theirs[1] + theirs[3]) / 2
+        line = _painted(ui, x, y)
+        assert line[2] > line[0] + 200
+        x1, y1, x2, _y2 = yours
+        along = [_painted(ui, x, y1) != BARE for x in range(round(x1), round(x2))]
+        assert 0.2 < sum(along) / len(along) < 0.9
+        box = ui.dialog.layer_boxes["outlines"]
+        box.SetValue(False)
+        event = ui.wx.CommandEvent(ui.wx.wxEVT_CHECKBOX, box.GetId())
+        box.ProcessEvent(event)
+        assert _painted(ui, x, y) != line
+        assert _painted(ui, (x1 + x2) / 2, y1) == BARE
+
+    opened(check)
+
+
 def test_a_switched_layer_is_drawn(opened: Callable[..., None]) -> None:
     """JLC's pads are filled and yours only outlined, each with a switch of its own."""
 

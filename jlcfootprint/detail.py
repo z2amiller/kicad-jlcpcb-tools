@@ -9,8 +9,9 @@ from typing import Optional
 
 from .controller import Comparison
 from .fit import package_origin
-from .geometry import Pad, named_pads, pad_box_centre, pad_pitch
+from .geometry import Pad, named_pads, pad_box_centre, pad_pitch, rotate
 from .kicad_adapter import BoardPart
+from .outline import Box, Outline, Point, outline_box
 from .presentation import explanation, sentence
 from .report import CplPlacement, some_of
 from .verdicts import FAILED, PENDING
@@ -19,7 +20,6 @@ from .verdicts import FAILED, PENDING
 SAME_PLACE_MM = 0.005
 
 Facts = list[tuple[str, str]]
-Point = tuple[float, float]
 
 # KiCad places a footprint by this point of its frame, wherever its pads are.
 KICAD_ORIGIN: Point = (0.0, 0.0)
@@ -66,6 +66,18 @@ class PartDetail:
             right, down = self.placement.rule.offset
             return x + right, y + down
         return x, y
+
+    @property
+    def body(self) -> Outline:
+        """Return JLC's outline of the part, turned and placed as its pads are drawn."""
+        x, y = self.origin
+        return tuple(
+            tuple(
+                (right + x, down + y)
+                for right, down in (rotate(*point, -self.turn) for point in line)
+            )
+            for line in self.comparison.body
+        )
 
     @property
     def is_origin_sure(self) -> bool:
@@ -155,6 +167,7 @@ def your_facts(detail: PartDetail) -> Facts:
         ("Origin", _from_the_middle(part, KICAD_ORIGIN)),
         ("Side", "bottom, drawn as seen from there" if part.is_bottom else "top"),
         ("Courtyard", _box_size(part.courtyard)),
+        ("Part outline", _box_size(outline_box(part.outline))),
     ]
 
 
@@ -186,6 +199,7 @@ def jlc_facts(detail: PartDetail) -> Facts:
             if detail.is_origin_sure
             else "not known",
         ),
+        ("Part outline", _box_size(outline_box(known.body))),
         ("EasyEDA ID", record.puuid),
         fetched,
     ]
@@ -218,6 +232,9 @@ def comparison_facts(detail: PartDetail) -> Facts:
             )
         )
         facts.append(("Pads apart", f"{verdict.residual_mm or 0:.2f} mm RMS"))
+    outline = _against_yours(detail)
+    if outline:
+        facts.append(("JLC's outline", outline))
     if verdict.body_excess_mm is not None:
         facts.append(
             ("JLC's body", f"{verdict.body_excess_mm:g} mm over your courtyard")
@@ -292,7 +309,19 @@ def _from_the_middle(part: BoardPart, origin: Point) -> str:
     return f"{', '.join(moved)} from the middle of your pads"
 
 
-def _box_size(box: Optional[tuple[float, float, float, float]]) -> str:
+def _against_yours(detail: PartDetail) -> str:
+    """Say how large JLC's outline is beside yours, "" where there is one alone."""
+    yours, theirs = outline_box(detail.part.outline), outline_box(detail.body)
+    if yours is None or theirs is None:
+        return ""
+    sides = [(yours[axis + 2] - yours[axis], axis) for axis in (0, 1)]
+    if not all(length for length, _ in sides):
+        return ""
+    wide, high = ((theirs[axis + 2] - theirs[axis]) / length for length, axis in sides)
+    return f"{wide:.0%} as wide as yours and {high:.0%} as high"
+
+
+def _box_size(box: Optional[Box]) -> str:
     """Return a box's width by its height."""
     if box is None:
         return "none"
