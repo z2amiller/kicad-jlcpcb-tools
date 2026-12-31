@@ -21,14 +21,15 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 import logging
 import os
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Optional
 
 from ..board_parts import is_listed, is_placed, part_facts
 from ..correction_data import AnyCorrection, match_correction
+from ..impedance.palette import read_drawing_colors
 from ..jlcfootprint.cache import FILENAME, Cache, clear_file
 from ..jlcfootprint.controller import CheckedPart, FootprintCheck, Waiting, reason
 from ..jlcfootprint.detail import PartDetail
-from ..jlcfootprint.kicad_adapter import BoardPart, board_part, local_point
+from ..jlcfootprint.kicad_adapter import NM_PER_MM, BoardPart, board_part, local_point
 from ..jlcfootprint.presentation import BLANK, NO_DATA, Sign, sign_of
 from ..jlcfootprint.report import CplPlacement, Rule, some_of
 from ..jlcfootprint.verdicts import VerdictStore
@@ -38,7 +39,7 @@ from .assignments import Outcome
 from .notify import Message
 
 if TYPE_CHECKING:
-    from ..kicad_backend import BoardSnapshot
+    from ..kicad_backend import BoardSnapshot, Surroundings
     from .session import PluginSession
 
 logger = logging.getLogger(__name__)
@@ -53,6 +54,17 @@ _CANNOT_RUN = (
     "{}. To place the parts by your correction rules instead, turn off 'Use JLC "
     "footprint data for rotations' in Settings."
 )
+
+
+class PartView(NamedTuple):
+    """A part on its board as KiCad shows it: the shapes around it, and the layers' colours.
+
+    ``around`` is None if the board could not be read. ``colours`` are as
+    ``read_drawing_colors`` gives them, for the side the part is on.
+    """
+
+    around: Optional[Surroundings]
+    colours: Mapping[str, tuple[int, int, int, int]]
 
 
 class Footprints:
@@ -160,6 +172,25 @@ class Footprints:
             corrections is not None,
             self.check.compare(found),
         )
+
+    def view(self, part: BoardPart, reach_mm: float) -> PartView:
+        """Return what KiCad shows of a listed part and this far around it.
+
+        Another board than the session's is left alone. A copy of the board has the
+        same keys, and would be shown as the part's own.
+        """
+        backend = self.session.backend
+        around = None
+        try:
+            if backend.info().board_token == self.session.board.info.board_token:
+                around = backend.surroundings(part.key, round(reach_mm * NM_PER_MM))
+        except Exception as error:
+            # The drawing can do without: the check has the part's own pads.
+            logger.warning(
+                "The board around %s can't be shown: %s", part.reference, reason(error)
+            )
+        is_bottom = part.is_bottom if around is None else around.side == "bottom"
+        return PartView(around, read_drawing_colors(backend.settings_dir(), is_bottom))
 
     def _placement(
         self,

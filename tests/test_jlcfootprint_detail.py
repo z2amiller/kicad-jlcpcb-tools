@@ -129,25 +129,25 @@ def test_the_facts_name_both_footprints(
     assert compared["Confidence"] == "high"
     assert compared["Turn by JLC's name"] == "180°"
     assert compared["Overlap"].endswith("at worst")
-    assert compared["JLC's outline"] == "123% as wide as yours and 101% as high"
+    assert compared["JLC's outline"] == "123% x 101% of yours"
     bottom = details(
         replace(sot23("Q1", is_bottom=True), courtyard=(-1.0, -2.0, 1.0, 2.5)),
         recorded("C2132"),
     )
-    assert dict(your_facts(bottom))["Side"] == "bottom, drawn as seen from there"
+    assert dict(your_facts(bottom))["Side"] == "bottom, seen through the board"
     assert dict(your_facts(bottom))["Courtyard"] == "2.00 x 4.50 mm"
 
 
 def test_the_outlines_are_compared_as_they_are_drawn(
     details: Callable[..., Any],
 ) -> None:
-    """JLC's is turned with its pads, so its width is that of the drawing."""
+    """JLC's is turned with its pads, and both are measured along your footprint's axes."""
     lying = ((-1.0, -0.5), (1.0, -0.5), (1.0, 0.5), (-1.0, 0.5))
     part, record = replace(sot23("Q1"), outline=(lying,)), recorded("C2132")
     upright = dict(comparison_facts(details(part, record)))["JLC's outline"]
-    assert upright == "80% as wide as yours and 292% as high"
+    assert upright == "80% x 292% of yours"
     turned = dict(comparison_facts(details(part, record, turn=90)))["JLC's outline"]
-    assert turned == "146% as wide as yours and 160% as high"
+    assert turned == "146% x 160% of yours"
     # A box around it would be wider and higher here than the part is.
     for turn, same in ((30, upright), (60, turned)):
         found = dict(comparison_facts(details(part, record, turn=turn)))
@@ -205,6 +205,28 @@ def test_an_origin_lies_where_the_drawing_has_it(
     assert dict(your_facts(detail))["Origin"] == "the middle of your pads"
     assert dict(jlc_facts(detail))["Origin"] == (
         "0.10 mm right from the middle of your pads"
+    )
+
+
+@pytest.mark.parametrize(
+    ("angle", "is_bottom", "where"),
+    [
+        (0.0, False, "1.50 mm left, 0.25 mm down"),
+        (90.0, False, "0.25 mm right, 1.50 mm down"),
+        (180.0, False, "1.50 mm right, 0.25 mm up"),
+        (0.0, True, "1.50 mm left, 0.25 mm up"),
+        (90.0, True, "0.25 mm left, 1.50 mm down"),
+    ],
+)
+def test_the_directions_are_those_of_the_board(
+    details: Callable[..., Any], angle: float, is_bottom: bool, where: str
+) -> None:
+    """The drawing shows the part as it lies there, turned counter-clockwise."""
+    part = sot23("Q1", is_bottom=is_bottom)
+    pads = tuple(pad._replace(x=pad.x + 1.5, y=pad.y - 0.25) for pad in part.pads)
+    detail = details(replace(part, pads=pads, placed_rotation=angle))
+    assert dict(your_facts(detail))["Origin"] == (
+        f"{where} from the middle of your pads"
     )
 
 

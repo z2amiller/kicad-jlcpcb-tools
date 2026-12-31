@@ -99,6 +99,18 @@ def local_point(
     return x, -y if component.side == "bottom" else y
 
 
+def seen_on_board(
+    point: tuple[float, float], is_bottom: bool, orientation_deg: float
+) -> tuple[float, float]:
+    """Return how far right and down of its anchor a footprint has a point, in mm.
+
+    ``point`` is in the frame of ``footprint_pads``, and the board is seen as the PCB
+    editor shows it: from the top, a part on the bottom through it.
+    """
+    x, y = point
+    return rotate(x, -y if is_bottom else y, -orientation_deg)
+
+
 def is_soldered(pad: Any) -> bool:
     """Return True for a pad that is soldered: on copper and not an NPTH hole."""
     return pad.kind != "npth" and pad.on_copper
