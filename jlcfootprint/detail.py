@@ -170,11 +170,14 @@ def jlc_facts(detail: PartDetail) -> Facts:
     if not record.puuid:
         return [("Footprint", record.package_name or "EasyEDA has none"), fetched]
     named = ("Footprint", record.package_name or "unnamed")
+    unread = f"{record.skipped_pads} that can't be read" if record.skipped_pads else ""
     if not known.pads:
-        return [named, ("Pads", "not known")]
+        return [named, ("Pads", unread or "not known")]
+    (_, pads), pitch = _pad_facts(known.pads)
     return [
         named,
-        *_pad_facts(known.pads),
+        ("Pads", f"{pads}, and {unread}" if unread else pads),
+        pitch,
         ("Pins", _pins((pin.number, pin.label) for pin in record.symbol_pins)),
         ("Marked +", _marked(known)),
         (

@@ -219,6 +219,17 @@ def test_a_part_that_is_not_compared_has_few_facts(
     assert "Turn" not in dict(comparison_facts(unknown))
 
 
+def test_pads_that_cannot_be_read_are_counted_too(details: Callable[..., Any]) -> None:
+    """The drawing lacks them, and they are why the part gets no turn."""
+    record = recorded("C2132")
+    some = details(sot23("Q1"), replace(record, pads=record.pads[:2], skipped_pads=1))
+    assert dict(jlc_facts(some))["Pads"] == "2, and 1 that can't be read"
+    assert "JLC's footprint has pads that could not be read." in summary(some)
+    none = details(sot23("Q1"), replace(record, pads=[], skipped_pads=3))
+    assert ("Pads", "3 that can't be read") in jlc_facts(none)
+    assert "JLC's footprint has pads that could not be read." in summary(none)
+
+
 def test_the_scope_names_the_parts_that_turn_as_well(
     details: Callable[..., Any],
 ) -> None:
