@@ -594,6 +594,40 @@ def test_forced_drc_counts_the_errors_in_this_kicads_report(
             assert codes == ["[clearance]"] * errors
 
 
+@pytest.mark.native_kicad
+@pytest.mark.kicad_standalone_drc
+def test_forced_drc_keeps_the_projects_exclusions(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An exclusion saved in the project outlives KiCad's own DRC, with its marker."""
+    if isolated_native(request, "KICAD_JLCPCB_DRC_CHILD", native="kicad"):
+        return
+    pcbnew = pytest.importorskip("pcbnew", reason="KiCad pcbnew is unavailable")
+    path = build_board(pcbnew, tmp_path)
+    board = _open_for_drc(pcbnew, path)
+    monkeypatch.setattr(pcbnew, "GetBoard", lambda: board)
+    first, second = [fp.m_Uuid.AsString() for fp in board.GetFootprints()][:2]
+    exclusion = f"courtyards_overlap|1|0|{first}|{second}"
+    exclusions = board.GetDesignSettings().m_DrcExclusions
+    comments = getattr(board.GetDesignSettings(), "m_DrcExclusionComments", {})
+    exclusions.add(exclusion)
+    comments[exclusion] = "on purpose"
+    for marker in board.ResolveDRCExclusions(True):  # As KiCad does on opening.
+        board.Add(marker)
+    exclusions.clear()  # KiCad 7.0 to 8.0.7 leave only the marker.
+
+    with load_siblings("_user_paths_drc_test", ("kicad_drc",), {}) as modules:
+        assert modules["kicad_drc"].run_drc(
+            pcbnew, str(path), str(tmp_path / "drc.rpt")
+        )
+
+    assert [marker.IsExcluded() for marker in board.Markers()] == [True]
+    if hasattr(board, "RecordDRCExclusions"):  # KiCad 7 lists them when it closes.
+        board.RecordDRCExclusions()  # As KiCad does when it saves.
+        assert [str(text) for text in exclusions] == [exclusion]
+        assert comments[exclusion] == "on purpose"
+
+
 FIXTURES = Path(__file__).parent / "fixtures" / "user_paths"
 # Every fixture project uses these UUIDs; see the fixtures' README.
 ROOT_SHEET = "6d2a9e3f-7c1b-4e85-9a3d-2f4b6c8e0a11"
