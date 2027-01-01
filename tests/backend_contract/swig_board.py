@@ -347,6 +347,10 @@ def swig_board(
             outline.Append(x, y)
         board.Add(zone)
 
+    def mark_zones() -> None:
+        for zone in board.Zones():
+            zone.SetNeedRefill(True)
+
     def add_copper(item: Any, net_name: str, width: float) -> None:
         net = board.FindNet(net_name)
         if net is None:
@@ -381,6 +385,12 @@ def swig_board(
         settings = board.GetDesignSettings().m_NetSettings
         settings.SetNetclass(name, editor.NETCLASS(name))
 
+    def selected() -> list[str]:
+        footprints = list(board.GetFootprints())
+        uuids = (str(fp.m_Uuid.AsString()) for fp in footprints)
+        keys = modules.api.footprint_keys(uuids)
+        return [key for key, fp in zip(keys, footprints) if fp.IsSelected()]
+
     return Board(
         modules.swig.SwigBackend(editor),
         close,
@@ -390,10 +400,12 @@ def swig_board(
         set_aux_origin,
         set_layers,
         add_zone,
+        mark_zones,
         add_track,
         add_via,
         add_text,
         add_net_class,
+        selected,
         holds_variants=dialect.holds_variants,
         builtin_fields=dialect.builtin_fields,
         holds_dnp=dialect.holds_dnp,

@@ -2,8 +2,7 @@
 
 The snapshot's reads of the board and its footprints are made here, and
 nothing returned holds a SWIG object. What differs between KiCad majors is
-read through the caller's dialect, and design variants through ``variants``. Code outside the backend still makes its
-own SWIG reads for what the records do not hold yet.
+read through the caller's dialect, and design variants through ``variants``.
 """
 
 from collections import Counter
@@ -242,15 +241,6 @@ def read_state(footprint: Any, dialect: Dialect) -> ComponentState:
         exclude_from_bom=bool(attributes & _EXCLUDE_FROM_BOM),
         exclude_from_pos=bool(attributes & _EXCLUDE_FROM_POS),
     )
-
-
-def footprints_by_key(board: Any, keys: Iterable[str]) -> dict[str, Any]:
-    """Return the board's footprints with these keys, by key.
-
-    Footprints are keyed as a snapshot keys them (``footprint_keys``), in
-    board order.
-    """
-    return {key: footprint for key, (footprint, _count) in targets(board, keys).items()}
 
 
 def targets(board: Any, keys: Iterable[str]) -> dict[str, tuple[Any, int]]:

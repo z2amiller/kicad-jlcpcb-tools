@@ -10,8 +10,9 @@ from typing import Any, Optional
 
 import pytest
 
-from kicad_backend.records import CopperFacts, VariantDefinition
+from kicad_backend.records import CopperFacts, EmptyZone, VariantDefinition
 
+from .impedance_backend_support import open_controls
 from .test_impedance_controls import harness
 
 __all__ = ["harness"]
@@ -21,9 +22,8 @@ __all__ = ["harness"]
 def controls(harness: SimpleNamespace) -> Any:
     """Return the window's controls over a board with a variant besides Default."""
     harness.backend.variants = (VariantDefinition("Lite", "Lite"),)
-    harness.parent._legacy_board = lambda _guard: harness.board
-    return harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    return open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
 
 
@@ -83,6 +83,22 @@ def test_an_approval_is_for_what_the_captures_show(
     backend.copper = replace(backend.copper, context_records=records)
 
     assert (_read(controls, variant).context_digest != before) is shows
+
+
+@pytest.mark.parametrize("variant", [None, "", "Lite"])
+def test_an_approval_is_for_copper_that_is_up_to_date(
+    harness: SimpleNamespace, controls: Any, variant: Optional[str]
+) -> None:
+    """Else Generate would use its images again, though KiCad wants the zone filled."""
+    zone = EmptyZone("pour", "", "GND", (), (), is_filled=True, needs_refill=False)
+    harness.backend.zones = (zone,)
+    approved = _read(controls, variant)
+
+    harness.backend.zones = (replace(zone, needs_refill=True),)
+    assert _read(controls, variant) != approved
+
+    harness.backend.zones = (zone,)
+    assert _read(controls, variant) == approved
 
 
 @pytest.mark.parametrize("variant", [None, "Lite"])

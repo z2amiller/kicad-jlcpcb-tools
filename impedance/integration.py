@@ -52,9 +52,8 @@ else:  # impedance loaded on its own, as the tests and tools do
     from kicad_backend.guards import guarded
 
 if TYPE_CHECKING:
-    from ..fabrication import Fabrication
+    from ..app.session import PluginSession
     from ..kicad_backend import BoardBackend, BoardInfo, BoardView, Capabilities
-    from ..kicad_backend.swig import SwigBackend
     from .board_snapshot import SnapshotSource
     from .spacing_review import SpacingReviewEntry
 
@@ -123,11 +122,11 @@ class OutputBoardSession:
                 view.close()
 
     @property
-    def board(self) -> Any:
-        """Return the still-owned selected output board for preview rendering."""
+    def output(self) -> "BoardView":
+        """Return the still-owned view of the output variant, to plot previews from."""
         if self.view is None:
             raise ValidationError("The output-variant review board is not ready.")
-        return self.view.board
+        return self.view
 
     def snapshot(self) -> BoardSnapshot:
         """Reuse a copy only after freshly checking live geometry and output selection."""
@@ -291,7 +290,7 @@ class CaptureSession:
 
     def _ensure_renderer(self) -> None:
         """Share native layer plots while keeping diagnostic image evidence separate."""
-        from .render import SectionRenderer
+        from .render import open_renderer
 
         if self.renderer is None:
             expected = self.revision
@@ -336,28 +335,20 @@ class CaptureSession:
                 except SourceSnapshotChanged as error:
                     raise _CaptureSuperseded(str(error)) from error
 
-            pcbnew = self.controls.parent.pcbnew
             guarded_live = getattr(self.controls, "_guard_live_board", None)
             candidate = None
             try:
-                live = identity = None
+                identity = None
                 if callable(guarded_live):
-                    # The window refuses first, with its own message. The board is
-                    # read again after its identity, so the check below also sees
-                    # one that was replaced in between.
+                    # The window refuses first, with its own message.
                     guarded_live(check_owner)
                     identity = self.controls._live_board_token(check_owner)
-                    live = guarded_live(check_owner)
-                board = (
-                    (live if live is not None else pcbnew.GetBoard())
-                    if output is None
-                    else output.board
-                )
-                check_owner()
-                candidate = SectionRenderer(
-                    board,
-                    pcbnew,
-                    appearance=self.revision[1] if self.revision else None,
+                backend = self.controls.backend
+                candidate = open_renderer(
+                    backend if output is None else output.output,
+                    backend.settings_dir(),
+                    appearance=expected[1],
+                    guard=check_owner,
                 )
                 check_owner()
                 if callable(guarded_live):
@@ -394,15 +385,10 @@ class CaptureSession:
         if self.revision is None:
             raise ValidationError("The capture source has not been verified.")
         snapshot, appearance, variant, _policy = self.revision
+        if not self.controls.board_path.strip():
+            return None
         try:
-            identity = getattr(self.controls, "board_path", None)
-            if identity is None:
-                board = self.controls.parent.pcbnew.GetBoard()
-                filename = getattr(board, "GetFileName", None)
-                identity = filename() if callable(filename) else None
-            if not isinstance(identity, str) or not identity.strip():
-                return None
-            board_identity = str(Path(identity).resolve())
+            board_identity = str(Path(self.controls.board_path).resolve())
         except (RuntimeError, OSError, ValueError):
             # Pixel reuse is optional. An unavailable stable filename must not
             # turn a previously supported native capture into a new failure.
@@ -863,20 +849,20 @@ class CaptureSession:
 class ImpedanceExport:
     """Read saved intent and verify the output board without constructing controls.
 
-    The native provider belongs to the backend for a saved PCB or to the window
-    for a live one. Fabrication owns the variant view through final verification.
+    ``session`` is the plugin's session for the board, whose check every read
+    goes through. ``output_variant`` returns the design variant fabrication
+    makes files for, None on a board without variants. Fabrication owns the
+    variant view through final verification.
     """
 
     def __init__(
-        self, backend: "BoardBackend", pcbnew: Any, variant: Optional[str]
+        self, session: "PluginSession", output_variant: Callable[[], Optional[str]]
     ) -> None:
-        self._pcbnew = pcbnew
-        self._variant = variant
-        self._reports_rendered = False
-        self._report_view: Optional[BoardView] = None
-        self.backend = backend
-        self.board_path = str(pcbnew.GetBoard().GetFileName())
-        self._needs_kicad = _needs_newer_kicad(backend.capabilities)
+        self.session = session
+        self._selected_output_variant = output_variant
+        self.backend: BoardBackend = session.backend
+        self.board_path = self.backend.info().file_name
+        self._needs_kicad = _needs_newer_kicad(self.backend.capabilities)
         self.database: Optional[ImpedanceDatabase] = None
         self.repository: Optional[ImpedanceRepository] = None
         self.config = Config()
@@ -891,10 +877,10 @@ class ImpedanceExport:
 
     @classmethod
     def for_project(
-        cls, backend: "SwigBackend", project_db: Path, variant: Optional[str]
+        cls, session: "PluginSession", project_db: Path, variant: Optional[str]
     ) -> "ImpedanceExport":
         """Use the saved board's project, even when output goes to another directory."""
-        export = cls(backend, backend.pcbnew, variant)
+        export = cls(session, lambda: variant)
         export.database = ImpedanceDatabase(project_db, initialize=False)
         return export
 
@@ -920,9 +906,7 @@ class ImpedanceExport:
         refuse_closed()
         with guarded(guard or refuse_closed) as check:
             try:
-                board = self._pcbnew.GetBoard()
-                check()
-                current = str(board.GetFileName())
+                current = self.backend.info(check).file_name
             except (RuntimeError, OSError, ValueError) as exc:
                 raise ValidationError(
                     f"The PCB identity is unavailable. Reopen JLCPCB Tools. {exc}"
@@ -1052,18 +1036,11 @@ class ImpedanceExport:
             )
         return self.backend.info(guard)
 
-    def _guard_live_board(self, guard: Callable[[], None]) -> Any:
-        """Check board identity and lifetime on either side of a native read."""
+    def _guard_live_board(self, guard: Callable[[], None]) -> None:
+        """Refuse an open board that is not the one these settings are for."""
         with guarded(guard) as check:
             self.check_board(check)
-            return self._read_live_board(check)
-
-    def _read_live_board(self, guard: Callable[[], None]) -> Any:
-        """Admit only the saved board already in use by fabrication."""
-        self.backend.lock.check()
-        self.backend.lock.admit(self._live_board_token(guard))
-        guard()
-        return self._pcbnew.GetBoard()
+            self.session.check_board(check)
 
     def _live_board_token(self, guard: Callable[[], None]) -> str:
         """Identify the open board, refusing a close or reentry while KiCad answers."""
@@ -1076,13 +1053,8 @@ class ImpedanceExport:
     def close(self) -> None:
         """Reject queued work and release immutable state after accepted close."""
         self._closed = True
-        self._forget_reports()
         self._live_source_reader.close()
         self._output_source_reader.close()
-
-    def _selected_output_variant(self) -> Optional[str]:
-        """Keep ordinary boards distinct from the explicit Default variant."""
-        return self._variant
 
     def _source_revision(self) -> tuple[BoardSnapshot, Optional[str]]:
         """Bind a read-only source revision to the independently selected output."""
@@ -1140,6 +1112,7 @@ class ImpedanceExport:
         if self.snapshot_output(view) != plan.snapshot:
             raise ValidationError("The report output changed before capture reuse.")
         return {
+            "board_name": Path(self.board_path).name,
             "capture_cache": self._owned_capture_cache,
             "capture_identity": (
                 str(Path(self.board_path).resolve()),
@@ -1153,7 +1126,6 @@ class ImpedanceExport:
 
     def preflight(self, layer_count: Optional[int]) -> Optional[ExportPlan]:
         """Validate enabled settings before any fabrication side effects."""
-        self._forget_reports()
         config = self.reload()
         self._export_revision = self.revision
         if not config.enabled:
@@ -1174,55 +1146,48 @@ class ImpedanceExport:
                 "Controlled-impedance settings changed during generation. Generate again."
             )
 
-    def export_reports(
-        self,
-        plan: ExportPlan,
-        fabrication: "Fabrication",
-        layer_count: Optional[int],
-        scratch: Path,
-        *,
-        render: Optional[Callable[..., ExportArtifacts]] = None,
+    def verify_omission(self) -> None:
+        """Retain native and known registry identity checks after explicit omission."""
+        # Only reading feature storage was waived for this generation. A
+        # changed/native-unavailable board still raises before this point.
+        with suppress(ImpedanceStorageError):
+            self.check_board()
+
+    def render_reports(
+        self, plan: ExportPlan, view: Optional["BoardView"], directory: Path
     ) -> ExportArtifacts:
-        """Render both reports from the same board that supplied the Gerbers."""
+        """Render both reports from the board, or the view, the Gerbers came from."""
         from .service import export_reports
 
-        self._forget_reports()
-        view = None
-        if self._selected_output_variant() is None:
-            board = self._guard_live_board(self._live_source_reader.lifetime_guard())
-        else:
-            view = fabrication.get_report_view()
-            self.verify_output(plan, view, layer_count)
-            board = view.board
-        reports = (render or export_reports)(
+        return export_reports(
             plan,
-            board,
-            self._pcbnew,
-            scratch,
+            self.backend if view is None else view,
+            self.backend.settings_dir(),
+            directory,
             **self.export_capture_options(plan, view),
         )
-        self._report_view = view
-        self._reports_rendered = True
-        return reports
-
-    def verify_export(self, plan: ExportPlan, reports: ExportArtifacts) -> None:
-        """Recheck rendered output and appearance while fabrication owns the board."""
-        if not self._reports_rendered:
-            raise ValidationError("No controlled-impedance reports were rendered.")
-        self.verify_report_captures(plan, reports, self._report_view)
-
-    def _forget_reports(self) -> None:
-        """Let go of the view the last reports came from."""
-        self._reports_rendered = False
-        self._report_view = None
 
 
 class ImpedanceControls(ImpedanceExport):
-    """Own the toolbar state and transactional board configuration workflow."""
+    """Own the toolbar state and transactional board configuration workflow.
 
-    def __init__(self, parent: Any, toolbar: Any, backend: "BoardBackend") -> None:
+    ``parent`` is the window its dialogs open over. ``prepare_copper_zones``
+    fills the board's zones before a review, and returns False when the user
+    stops there.
+    """
+
+    def __init__(
+        self,
+        parent: Any,
+        toolbar: Any,
+        session: "PluginSession",
+        *,
+        output_variant: Callable[[], Optional[str]],
+        prepare_copper_zones: Callable[[], bool],
+    ) -> None:
+        super().__init__(session, output_variant)
         self.parent = parent
-        super().__init__(backend, parent.pcbnew, None)
+        self._prepare_copper_zones = prepare_copper_zones
         self._store: Any = None
         self.checkbox = wx.CheckBox(toolbar, label="Controlled impedance")
         self.configure_button = wx.Button(toolbar, label="Configure…")
@@ -1347,23 +1312,6 @@ class ImpedanceControls(ImpedanceExport):
         self.status.SetLabel(label)
         self.status.SetToolTip("")
 
-    def _read_live_board(self, guard: Callable[[], None]) -> Any:
-        """Apply the window's board-lifetime guard before reading the live PCB."""
-        get_board = getattr(self.parent, "_legacy_board", None)
-        return (
-            get_board(guard) if callable(get_board) else self.parent.pcbnew.GetBoard()
-        )
-
-    def _selected_output_variant(self) -> Optional[str]:
-        """Distinguish ordinary boards from an explicit Default variant output."""
-        controller = getattr(self.parent, "_variant_controller", None)
-        if controller is None:
-            return None
-        name = controller.session.output_variant
-        if not isinstance(name, str):
-            raise ValidationError("Select an available fabrication output variant.")
-        return name
-
     def _save(self, config: Config) -> None:
         """Commit checked intent without postcommit database or native UI calls."""
         revision = self._writable_repository().save(config, self.revision)
@@ -1448,7 +1396,7 @@ class ImpedanceControls(ImpedanceExport):
                 config = replace(config, enabled=requested_enabled)
             self.check_board()
             if prepared_source is None:
-                if not self.parent.prepare_copper_zones():
+                if not self._prepare_copper_zones():
                     self.checkbox.SetValue(self.config.enabled)
                     return False
             elif reset_left_off and isinstance(prepared_source.error, Unsupported):
@@ -1562,7 +1510,7 @@ class ImpedanceControls(ImpedanceExport):
                     load_width_results=load_width_results,
                     save_width_result=save_width_result,
                     skip_stub_review=lambda: bool(
-                        self.parent.settings.get("impedance", {}).get(
+                        self.session.settings.get("impedance", {}).get(
                             "skip_stub_review", True
                         )
                     ),
@@ -1631,10 +1579,3 @@ class ImpedanceControls(ImpedanceExport):
         database.reset_config(board_id, token, Config().to_dict())
         self.reload()
         return True
-
-    def verify_omission(self) -> None:
-        """Retain native and known registry identity checks after explicit omission."""
-        # Only reading feature storage was waived for this generation. A
-        # changed/native-unavailable board still raises before this point.
-        with suppress(ImpedanceStorageError):
-            self.check_board()

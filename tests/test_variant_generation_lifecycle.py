@@ -19,7 +19,12 @@ from copper_zones import EmptyCopperZone
 
 from .fabrication_test_support import modules as fabrication_modules
 from .generation_window_support import record_steps
-from .impedance_backend_support import WindowBackend, serve_snapshots
+from .impedance_backend_support import (
+    WindowBackend,
+    open_controls,
+    render_with,
+    serve_snapshots,
+)
 from .modal_test_support import review_pane
 from .test_mainwindow_empty_zone_warning import (
     _make_window,
@@ -123,7 +128,6 @@ def generation(mainwindow_module: Any, modules: Any, tmp_path: Path) -> Generati
     window.project_path = str(tmp_path)
     window.pcbnew = SimpleNamespace(GetBoard=lambda: board)
     window._variant_mode = True
-    window._legacy_board = window_module.JLCPCBTools._legacy_board.__get__(window)
     exporter.fill_zone_regions = lambda: []
 
     def plot(*_args: Any) -> None:
@@ -582,9 +586,10 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
         json.dumps((shown.context_digest, "A"), ensure_ascii=True).encode("ascii")
     ).hexdigest()
     approved_snapshot = replace(shown, context_digest=output_context)
-    service = importlib.import_module(
-        generation.module.export_impedance_reports.__module__
+    integration = importlib.import_module(
+        generation.module.ImpedanceControls.__module__
     )
+    service = importlib.import_module(f"{integration.__package__}.service")
     approved_config = replace(
         plan.config,
         reviewed_digest=service.analyze(plan.config, approved_snapshot).digest,
@@ -593,15 +598,13 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
     assert plan is not None
     from .test_impedance_controls import Widget
 
-    integration = importlib.import_module(
-        generation.module.ImpedanceControls.__module__
-    )
     for widget in ("CheckBox", "Button", "StaticText"):
         monkeypatch.setattr(integration.wx, widget, Widget, raising=False)
     monkeypatch.setattr(
         integration, "read_theme_context", lambda _settings_dir: "current-theme"
     )
-    controls = generation.module.ImpedanceControls(
+    controls = open_controls(
+        generation.module,
         generation.window,
         SimpleNamespace(AddControl=lambda _control: None),
         WindowBackend(generation.window.pcbnew),
@@ -611,7 +614,9 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
     controls.verify_disabled = MagicMock()
     generation.window._impedance = controls
     monkeypatch.setattr(
-        generation.module, "ArchiveEntry", generation.archive.ArchiveEntry
+        importlib.import_module(generation.module.Generation.__module__),
+        "ArchiveEntry",
+        generation.archive.ArchiveEntry,
     )
     monkeypatch.setattr(
         generation.exporter,
@@ -637,11 +642,11 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
         return shown
 
     serve_snapshots(monkeypatch, integration, read_snapshot)
-    rendered_boards = []
+    rendered = []
     scratch_paths = []
 
     def export(
-        _plan: Any, board: Any, _pcbnew: Any, scratch: Path, **options: Any
+        _plan: Any, output: Any, _settings_dir: str, scratch: Path, **options: Any
     ) -> Any:
         """Write real report members while observing the selected native boundary."""
         assert options["capture_cache"] is controls._owned_capture_cache
@@ -652,20 +657,20 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
         assert options["source_context"]() == _plan.snapshot
         appearance = options["appearance_context"]()
         assert appearance == "current-theme"
-        rendered_boards.append(board)
+        rendered.append(output)
         scratch_paths.append(scratch)
         reports = replace(_reports(scratch), appearance=appearance)
         assert options["source_context"]() == _plan.snapshot
         assert options["appearance_context"]() == appearance
         return reports
 
-    monkeypatch.setattr(generation.module, "export_impedance_reports", export)
+    render_with(monkeypatch, integration, export)
     generation.run()
 
     assert all(not path.exists() for path in scratch_paths)
     if change_at is None:
         generation.wx.MessageBox.assert_not_called()
-        assert rendered_boards == [report_view.board]
+        assert rendered == [report_view]
         generation.assert_generated_outputs()
         with ZipFile(generation.paths["gerber_zip"]) as archive:
             assert archive.read("Required_impedance_control.xlsx") == b"workbook"
@@ -684,7 +689,7 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
             "publication": "Validating controlled-impedance captures before publication",
         }[change_at]
         assert boundary in message
-        assert rendered_boards == ([] if change_at == "render" else [report_view.board])
+        assert rendered == ([] if change_at == "render" else [report_view])
         generation.assert_previous_outputs()
         assert generation.store.get_generation_count() == 1
         assert generation.hooks == ["pre"]

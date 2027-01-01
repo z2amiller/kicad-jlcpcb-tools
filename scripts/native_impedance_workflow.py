@@ -118,10 +118,10 @@ def snapshot_targets(snapshots: Any) -> tuple[tuple[Any, str, str], ...]:
     """
     package = snapshots.__package__
     reader = importlib.import_module(package + ".source_reader")
-    bridge = importlib.import_module(package + ".board_items")
-    copper = sys.modules[bridge.copper_layers.__module__]
-    backend = sys.modules[copper.__package__]
-    board_view = importlib.import_module(copper.__package__ + ".board_view")
+    plugin = package.rpartition("impedance")[0]
+    backend = importlib.import_module(plugin + "kicad_backend.swig")
+    copper = importlib.import_module(backend.__name__ + ".copper")
+    board_view = importlib.import_module(backend.__name__ + ".board_view")
     return (
         (reader.SourceSnapshotReader, "read", "source_snapshot.read"),
         (copper, "read_lands", "source_snapshot.lands"),
@@ -1047,8 +1047,10 @@ def plugin_modules(root: Path) -> SimpleNamespace:
                 "snapshots": "impedance.board_snapshot",
                 "render": "impedance.render",
                 "integration": "impedance.integration",
+                "service": "impedance.service",
                 "library": "library",
                 "store": "store",
+                "swig": "kicad_backend.swig",
             }.items()
         }
     )
@@ -1610,10 +1612,6 @@ class FixtureBoardProvider:
     def __init__(self, pcbnew: Any, board: Any) -> None:
         self.pcbnew, self.board = pcbnew, board
 
-    def get_pcbnew(self) -> "FixtureBoardProvider":
-        """Return the real API with only board lookup scoped to our fixture."""
-        return self
-
     def GetBoard(self) -> Any:
         """Return the disposable worker-owned board."""
         return self.board
@@ -1787,7 +1785,7 @@ def _generate_workflow(
         return wx.OK
 
     def new_frame() -> Any:
-        frame = modules.main.JLCPCBTools(None, provider)
+        frame = modules.main.JLCPCBTools(None, modules.swig.SwigBackend(provider))
         frames.append(frame)
         frame.Show()
         app.Yield()
@@ -2453,8 +2451,8 @@ def _generate_workflow(
                 failed_before_cache = capture_state(frame)
                 if failure == "report":
                     injection = patch.object(
-                        modules.main,
-                        "export_impedance_reports",
+                        modules.service,
+                        "export_reports",
                         side_effect=OSError("Deterministic report failure"),
                     )
                 else:

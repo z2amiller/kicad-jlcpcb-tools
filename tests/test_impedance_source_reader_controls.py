@@ -14,10 +14,11 @@ import pytest
 from kicad_backend import BoardChanged
 from kicad_backend.swig import SwigBackend, board_view
 
-from .impedance_backend_support import serve_snapshots
+from .impedance_backend_support import open_controls, serve_snapshots
 from .test_impedance_controls import _configuration, _snapshot, harness
 from .test_mainwindow_impedance_flow import runtime
 from .test_schematic_autosave_close import CloseEvent, window
+from .wx_harness import swig_backend
 
 __all__ = ["harness", "runtime", "window"]
 
@@ -33,12 +34,11 @@ def reader_api(
     harness.board.version = "initial"
     harness.board.this = 101
 
-    def guarded_board(_guard: Callable[[], None]) -> Any:
-        """Represent the parent's allocation and unreliable-board checks."""
+    def check_board(_guard: Callable[[], None]) -> None:
+        """Represent the window's check that the open board is still its own."""
         state.guards.append(harness.board)
         if state.guard_error is not None:
             raise state.guard_error
-        return harness.board
 
     def read(output: Any) -> Any:
         """Read the board, and for a view also the open board's net classes."""
@@ -53,10 +53,10 @@ def reader_api(
             state.action()
         return result
 
-    harness.parent._legacy_board = guarded_board
+    harness.parent.session.check_board = check_board
     serve_snapshots(monkeypatch, harness.integration, read)
-    controls = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    controls = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     return SimpleNamespace(
         controls=controls,
@@ -176,7 +176,7 @@ def test_renderer_constructor_cannot_outlive_real_source_controls(
     snapshot = captures.snapshot()
     section = native.matching.analyze(_configuration(native), snapshot).sections[0]
     render = importlib.import_module(f"{native.integration.__package__}.render")
-    original = render.SectionRenderer
+    original = render.open_renderer
     after_close: list[int] = []
     # The window says what to do about it, so its refusal is the one shown.
     refusal = "The PCB was replaced. Reopen JLCPCB Tools."
@@ -199,7 +199,7 @@ def test_renderer_constructor_cannot_outlive_real_source_controls(
             )
         return candidate
 
-    monkeypatch.setattr(render, "SectionRenderer", construct)
+    monkeypatch.setattr(render, "open_renderer", construct)
     try:
         with pytest.raises(
             (native.model.ValidationError, api.changed),
@@ -250,7 +250,7 @@ def test_a_board_replaced_at_any_identity_read_is_not_previewed(
             except (native.model.ValidationError, reader_api.changed):
                 refused.append(replace_at)
             else:
-                assert captures.renderer.board is native.board
+                assert captures.renderer.open_board is native.board
         finally:
             captures.close()
 
@@ -338,8 +338,11 @@ def test_output_owner_close_invalidates_reader_before_native_release(
 
     api.controls.backend.board_view = Owner
     output = api.native.integration.OutputBoardSession(api.controls, invalidate)
+    with pytest.raises(ValueError, match="review board is not ready"):
+        _ = output.output
     output.snapshot()
     view = output.view
+    assert output.output is view
     assert api.controls._output_source_reader._snapshot is not None
     steps.clear()
     output.close()
@@ -391,9 +394,12 @@ class _FreeableBoard:
             "GetProject",
             "GetCurrentVariant",
             "GetVariantNamesForUI",
+            "GetNetsByName",
             "Tracks",
             "Drawings",
             "Footprints",
+            "GetFootprints",
+            "Zones",
         }
         if name in native_names and object.__getattribute__(self, "closed"):
             object.__getattribute__(self, "dead_reads").append(name)
@@ -411,6 +417,9 @@ class _FreeableBoard:
     def GetProject(self) -> Any:
         return SimpleNamespace()
 
+    def GetNetsByName(self) -> dict[str, Any]:
+        return {}
+
     def GetCurrentVariant(self) -> str:
         return self.name
 
@@ -422,7 +431,7 @@ class _FreeableBoard:
         self.while_reading()
         return []
 
-    Drawings = Footprints = Tracks
+    Drawings = Footprints = GetFootprints = Zones = Tracks
 
 
 def _guarded_output_session(api: SimpleNamespace) -> tuple[Any, list[str]]:
@@ -459,11 +468,14 @@ def _on_call(number: int, action: Callable[[], None]) -> Callable[[], None]:
     return called
 
 
-@pytest.mark.parametrize("identity_read", [1, 2])
+@pytest.mark.parametrize("identity_read", [1, 2, 3, 4])
 def test_live_board_closed_while_its_uuid_is_read_is_not_read_again(
     reader_api: SimpleNamespace, identity_read: int
 ) -> None:
-    """The backend identifies the open board, and stops when the controls close."""
+    """The backend identifies the open board, and stops when the controls close.
+
+    It does so twice before the copper is read and twice after.
+    """
     api = reader_api
     dead_reads: list[str] = []
     board = _FreeableBoard("", 101, api.native.board_path, dead_reads)
@@ -481,7 +493,7 @@ def test_live_board_closed_while_its_uuid_is_read_is_not_read_again(
 
     assert board.closed
     assert dead_reads == []
-    assert len(api.state.reads) == (0 if identity_read == 1 else 1)
+    assert len(api.state.reads) == (0 if identity_read <= 2 else 1)
 
 
 def _output_over_the_live_board(
@@ -538,7 +550,7 @@ def test_an_output_view_reads_no_text_from_a_project_kicad_freed(
 
     clone.SetProject.side_effect = close
     monkeypatch.setattr(board_view, "_board_content", lambda *_args: "content")
-    monkeypatch.setattr(board_view, "_parse_board", lambda *_args: clone)
+    monkeypatch.setattr(board_view, "parse_board", lambda *_args: clone)
 
     with pytest.raises(BoardChanged):
         output.snapshot()
@@ -553,9 +565,8 @@ def _through_the_window(api: SimpleNamespace, runtime: Any) -> Any:
     """Have the window's own board check answer impedance; return its session."""
     parent = api.native.parent
     api.native.pcbnew.GetMajorMinorVersion = lambda: "10.0"
-    parent._legacy_board = MethodType(runtime.JLCPCBTools._legacy_board, parent)
     parent.session = runtime.PluginSession(
-        runtime.SwigBackend(api.native.pcbnew),
+        swig_backend(runtime, api.native.pcbnew),
         parent,
         None,
         check=MethodType(runtime.JLCPCBTools._check_variants, parent),
@@ -591,8 +602,8 @@ def test_the_windows_board_check_stops_once_the_controls_close(
 
         native.pcbnew.GetBoard = get_board
         session = _through_the_window(api, runtime)
-        controls = native.integration.ImpedanceControls(
-            native.parent, native.toolbar, session.backend
+        controls = open_controls(
+            native.integration, native.parent, native.toolbar, session.backend
         )
         captures = native.integration.CaptureSession(controls, tmp_path)
         read: Callable[[], Any] = controls._live_snapshot
@@ -658,16 +669,16 @@ def test_an_output_closed_during_its_read_is_not_read_again(
     if boundary == "read":
         api.state.action = _once(close_or_replace)
     else:
-        window_check = api.native.parent._legacy_board
+        session = api.native.parent.session
+        window_check = session.check_board
         # The second check is the one after the read.
         closing = _on_call(2, close_or_replace)
 
-        def close_from_window_check(guard: Callable[[], None]) -> Any:
-            live = window_check(guard)
+        def close_from_window_check(guard: Callable[[], None]) -> None:
+            window_check(guard)
             closing()
-            return live
 
-        monkeypatch.setattr(api.native.parent, "_legacy_board", close_from_window_check)
+        monkeypatch.setattr(session, "check_board", close_from_window_check)
     try:
         with pytest.raises(api.changed, match="owner changed"):
             api.controls.snapshot_output(view)
@@ -709,17 +720,13 @@ def test_prepared_source_keeps_the_failure_to_read_it(
     assert prepared.error is api.state.error and prepared.revision is None
 
 
-@pytest.mark.parametrize("refused", ["board", "variant"])
-def test_a_refused_board_or_variant_is_not_a_prepared_source(
-    reader_api: SimpleNamespace, refused: str
+def test_a_refused_board_is_not_a_prepared_source(
+    reader_api: SimpleNamespace,
 ) -> None:
     """Only a failure to read the copper leaves the settings open to a reset."""
     api = reader_api
-    if refused == "board":
-        api.state.guard_error = ValueError("board was replaced")
-    else:
-        _output(api, name=None)
-    with pytest.raises(ValueError, match="replaced|Select an available"):
+    api.state.guard_error = ValueError("board was replaced")
+    with pytest.raises(ValueError, match="replaced"):
         api.controls.prepared_source_revision()
 
 
