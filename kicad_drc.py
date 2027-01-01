@@ -55,7 +55,27 @@ def run_drc(pcbnew_module: Any, board_filename: str, output_path: str) -> bool:
         output_path,
         units_name,
     )
-    return bool(pcbnew_module.WriteDRCReport(board, output_path, units, False))
+    saved = {}
+    if hasattr(board, "RecordDRCExclusions"):  # KiCad 8 and later.
+        # Until KiCad records them, only the markers show the current exclusions.
+        board.RecordDRCExclusions()
+        settings = board.GetDesignSettings()
+        # KiCad 9 added the comments. SWIG returns references, so copy the contents.
+        for name in ("m_DrcExclusions", "m_DrcExclusionComments"):
+            if hasattr(settings, name):
+                saved[name] = type(getattr(settings, name))(getattr(settings, name))
+    try:
+        return bool(pcbnew_module.WriteDRCReport(board, output_path, units, False))
+    finally:
+        # KiCad 8.0 to 10.0.1 delete the board's DRC markers here, and the project's
+        # exclusions with them. Put those back as KiCad does when it opens a board:
+        # it saves the exclusions that have a marker. Don't keep the old markers
+        # instead: they can point to DRC rules that WriteDRCReport has freed.
+        if saved.get("m_DrcExclusions") and not settings.m_DrcExclusions:
+            for name, value in saved.items():
+                setattr(settings, name, value)
+            for marker in board.ResolveDRCExclusions(True):
+                board.Add(marker)
 
 
 def parse_drc_report(report_path: str) -> tuple[int, list[str]]:
